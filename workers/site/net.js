@@ -198,18 +198,14 @@ export class NetRoom {
           return this.tally(['net-problem', 'version mismatch']);
         }
         const firstGuest = !this.room.joined;
-        this.room.joined = true;                 // (written with the join)
         // full is decided inside the room's event, after the silent members are removed
-        const got = this.lasting.join(ws, a, Date.now());
+        const got = this.lasting.join(ws, a, Date.now(), () => { this.room.joined = true; });
         if (got === 'gone') {                    // every member was silent: the room is deleted
           send(ws, { op: 'error', code: E_ROOM, text: 'room unknown' });
           try { ws.close(1000, 'room unknown'); } catch { /* */ }
-          return;
+          return this.tally(['net-problem', 'unknown room code']);
         }
-        if (got === 'full') {
-          this.room.joined = !firstGuest;
-          return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
-        }
+        if (got === 'full') return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
         if (firstGuest) this.tallyLater(['net-rooms', 'joined']);
         return;
       }

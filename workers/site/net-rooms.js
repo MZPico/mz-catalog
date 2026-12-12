@@ -41,6 +41,7 @@ const HISTORY = 256;
 const FLAGS_WAIT_MS = 2000;                 // the countdown waits at most this long for FLAGS to be acknowledged
 const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most this often
 const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
+const DEFAULT_RTT_MS = 180;                 // a member without a round-trip sample: the default delay 3
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
@@ -278,10 +279,11 @@ export class Lasting {
 
   /** a join: 'joined', 'full' (after the silent members are gone), or 'gone' when removing them
    * emptied the room, which is then deleted (the joiner gets "room unknown", as from relay.py) */
-  join(ws, a, now) {
+  join(ws, a, now, onJoin = () => {}) {
     let full = false;
     this.event(now, () => {
       if (this.list.length >= SLOTS) { full = true; return; }
+      onJoin();                                  // (its changes to the room are written with the join)
       const held = new Set(this.list.map((m) => m.d.slot));
       let slot = 0;
       while (held.has(slot)) slot++;
@@ -396,9 +398,12 @@ export class Lasting {
     const d = m.d, delta = (count - d.acked) & 0xFF;
     if (delta === 0 || delta > d.sent - d.acked) return;
     d.acked += delta;
-    const t = d.sentAt[d.acked - 1];
-    if (t != null) { d.samples.push(now - t); if (d.samples.length > 4) d.samples.shift(); }
-    for (const n of Object.keys(d.sentAt)) if (Number(n) < d.acked) delete d.sentAt[n];
+    const nops = Object.keys(d.sentAt).map(Number).filter((n) => n < d.acked);   // (only NOPs are timed)
+    if (nops.length) {                         // the newest NOP acknowledged, even with a line after it
+      d.samples.push(now - d.sentAt[Math.max(...nops)]);
+      if (d.samples.length > 4) d.samples.shift();
+    }
+    for (const n of nops) delete d.sentAt[n];
   }
 
   onKeys(m, keys, count, now) {
@@ -503,9 +508,10 @@ export class Lasting {
 
   /** ceil((r1 + r2) / 2 / 60 ms) for the two slowest machines; one machine: ceil(r1 / 60 ms) */
   matchDelay(ms) {
-    const r = ms.map((m) => this.rtt(m)).filter((x) => x != null).sort((a, b) => b - a);
+    // a machine not sampled yet counts with the default delay's round trip, not left out
+    const r = ms.map((m) => this.rtt(m) ?? DEFAULT_RTT_MS).sort((a, b) => b - a);
     if (!r.length) return 3;
-    const d = ms.length === 1 ? r[0] : (r[0] + (r.length > 1 ? r[1] : r[0])) / 2;
+    const d = ms.length === 1 ? r[0] : (r[0] + r[1]) / 2;
     return Math.min(Math.max(Math.ceil(d / 60 - 1e-9), 1), 8);
   }
 
@@ -663,6 +669,7 @@ export class Lasting {
       send(m.ws, this.roomMsg(m));
       m.d.rows = Array(ROWS).fill(null);
       m.d.keys = 0xFF;                           // a key held from the match is not a press
+      m.d.nops = 4;                              // back in the lobby: the round trip sampled afresh
     } else if (m && how === 'stall') {         // closed, and out of the room
       m.d.inMatch = false;
       this.drop(m, m.d.slot);
@@ -715,6 +722,7 @@ export class Lasting {
         send(m.ws, this.roomMsg(m));
         m.d.rows = Array(ROWS).fill(null);
         m.d.keys = 0xFF;                         // a key held from the match is not a press
+        m.d.nops = 4;                            // back in the lobby: the round trip sampled afresh
       }
     }
     for (const m of this.list) m.d.sittingOut = false;
