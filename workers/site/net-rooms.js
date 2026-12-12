@@ -456,7 +456,9 @@ export class Lasting {
       }
       const number = d.sent;
       send(m.ws, { op: 'msg', from: RELAY_ADDR, data: hex });
-      d.sentAt[number] = now;
+      // the round trip is sampled with NOPs only: a burst of 32-byte lines takes longer on a slow
+      // link than a match's input lines, and would make the delay too high
+      if (hex === '00') d.sentAt[number] = now;
       d.sent++;
       if (tag === 'flags') d.flagsNumber = number;
       else if (tag === 'setup') d.setupSent = true;
