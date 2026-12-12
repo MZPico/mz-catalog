@@ -1,0 +1,137 @@
+// The game modules of the lasting rooms (workers/site/net-rooms.js): what the
+// lobby lines say, SETUP, END and the scores. The generic module serves any
+// game; BomberNet (game id 0x424E) adds its modes, its END and AWAY.
+// The reference is BomberNet's relay/relay.py (GameModule, BomberNet).
+
+export const ROWS = 8, COLS = 30, SLOTS = 4;
+export const DN_SETUP = 0x02;
+export const LOBBY = 'lobby', COUNTDOWN = 'countdown', STARTING = 'starting', RUNNING = 'running', ENDING = 'ending';
+export const PLAYING = new Set([STARTING, RUNNING, ENDING]);
+
+// The machine behind a connection (platformOf in net.js): its name in the lobby
+export const MACHINES = {
+  'mz-800': 'MZ-800', 'mz-800-emulator': 'MZ-800', 'zx-spectrum-48k': 'ZX SPECTRUM 48K',
+  'element-zx-128k': 'ZX SPECTRUM 128K', 'zx-spectrum-next': 'ZX SPECTRUM NEXT', 'amstrad-cpc': 'AMSTRAD CPC',
+  'atari-xl': 'ATARI XL', 'c64': 'C64', 'amiga': 'AMIGA', 'atari-st': 'ATARI ST', 'pc-dos': 'PC', 'browser': 'BROWSER',
+};
+
+const CHAR = /[A-Z0-9 -]/;
+
+/** the characters every port draws; anything else becomes a space */
+export function clean(s) {
+  return [...String(s).toUpperCase()].map((c) => (CHAR.test(c) ? c : ' ')).join('').slice(0, COLS);
+}
+
+export function centre(s) {
+  s = clean(s).trim();
+  return (' '.repeat(Math.floor((COLS - s.length) / 2)) + s).trimEnd();
+}
+
+export function leftRight(a, b) {
+  a = clean(a).trimEnd(); b = clean(b).trim();
+  a = a.slice(0, Math.max(0, COLS - b.length - 1));
+  return b ? (a + ' '.repeat(COLS - a.length - b.length) + b).trimEnd() : a;
+}
+
+/** What the lines say, for any game: the generic lobby. `room` is the Lasting object. */
+export class GameModule {
+  get watchesAway() { return false; }
+  get endLen() { return 5; }                   // END: 83, frame lo, hi, hash lo, hi
+
+  modeName(mode) { return `MODE ${mode}`; }
+  modeShort(mode) { return `M${mode}`; }
+  scoreText(m) { return ''; }
+  score(room, end) { return 'MATCH OVER'; }
+  playersNonzero(data) { return data.some((x) => x !== 0); }
+
+  setup(room) {
+    const r = room.room;
+    return [DN_SETUP, r.mode & 0xFF, r.total, ...r.table, r.delay];
+  }
+
+  rows(room, m, now) {
+    const r = room.room, host = room.host(), R = Array.from({ length: ROWS }, () => ['', false]);
+    R[0] = [leftRight(`ROOM ${r.alias || r.code}`, this.modeName(r.mode)), false];
+    if (m === host && r.taken) R[0] = [centre(`${r.taken} TAKEN - ROOM ${r.code}`), false];
+    room.list.slice(0, SLOTS).forEach((x, i) => { R[1 + i] = [this.memberRow(room, i, x), x === m]; });
+    const players = room.players(), d = m.d;
+    let s5, s6, s7;
+    if (r.state === COUNTDOWN) {
+      if (d.eligible && d.sittingOut) [s5, s6, s7] = ['YOU SIT OUT THIS MATCH', 'PRESS BREAK TO PLAY', ''];
+      else if (d.eligible) [s5, s6, s7] = [`MATCH STARTS IN ${room.countdownLeft(now)}`, m === host ? 'BREAK CANCELS' : 'PRESS BREAK TO SIT OUT', ''];
+      else [s5, s6, s7] = ['MATCH STARTING - YOU PLAY NEXT', '', 'BREAK LEAVE'];
+    } else if (PLAYING.has(r.state)) {
+      s5 = d.away ? 'AWAY - PRESS ANY KEY' : d.sittingOut ? 'YOU SIT OUT THIS MATCH' : 'MATCH RUNNING - YOU PLAY NEXT';
+      [s6, s7] = ['', 'BREAK LEAVE'];
+    } else {
+      if (r.warned) s5 = 'ROOM CLOSES IN 1 MIN';
+      else if (d.away) s5 = 'AWAY - PRESS ANY KEY';
+      else if (r.note) s5 = r.note;
+      else if (players < 2) s5 = 'WAITING FOR PLAYERS';
+      else s5 = `DELAY ${room.lobbyDelay() * 60}MS`;
+      if (m === host) {
+        s6 = `LISTED ${r.listed ? 'YES' : 'NO'} - UP DOWN`;
+        s7 = players >= 2 ? 'SPACE START  BREAK LEAVE' : 'LEFT RIGHT MODE  BREAK LEAVE';
+      } else [s6, s7] = ['', 'MACHINE 1 STARTS  BREAK LEAVE'];
+    }
+    R[5] = [centre(s5), false]; R[6] = [centre(s6), false]; R[7] = [centre(s7), false];
+    return R;
+  }
+
+  memberRow(room, i, x) {
+    const r = room.room, d = x.d, name = MACHINES[d.platform] ?? 'MACHINE', e = room.entryOf(x);
+    let right;
+    if (d.away) right = 'AWAY';
+    else if (PLAYING.has(r.state) && d.inMatch) right = 'PLAYING';
+    else if (PLAYING.has(r.state) && e && e.gone) right = 'OUT';
+    else if (PLAYING.has(r.state)) right = 'NEXT';
+    else if (r.state === COUNTDOWN && d.sittingOut) right = 'SITS OUT';
+    else right = this.scoreText(x);
+    return leftRight(`${i + 1} ${name}`, right);
+  }
+}
+
+/** Game id 0x424E: its modes, its seat table, END and the scores, AWAY. */
+export class BomberNet extends GameModule {
+  static GAME = 0x424E;
+  static DM_ROUNDS_TO_WIN = 3;                 // c/core/game.h
+  get watchesAway() { return true; }
+  get endLen() { return 19; }                  // + mode, stage, 4 x (wins, score lo, score hi)
+
+  modeName(mode) { return mode === 1 ? 'DEATHMATCH' : 'CO-OP'; }
+  modeShort(mode) { return mode === 1 ? 'DM' : 'CO'; }
+  scoreText(m) { return m.d.scores.join(' '); }
+  playersNonzero(data) { return data.slice(0, 3).some((x) => x !== 0); }   // byte 3: the figures or the delay
+
+  /** END: 83, frame lo, hi, hash lo, hi, mode, stage, 4 x (wins, score lo, score hi) */
+  score(room, end) {
+    if (end.length < 19) return 'MATCH OVER';
+    const r = room.room, mode = end[5], stage = end[6];
+    const seats = [];                          // [seat, entry, local index, wins, score]
+    for (let i = 0; i < SLOTS; i++) {
+      const t = r.table[i];
+      const e = t !== 0xFF ? r.roster.find((x) => x.slot === t >> 2) : undefined;
+      if (e) seats.push([i, e, t & 3, end[7 + 3 * i], end[8 + 3 * i] | (end[9 + 3 * i] << 8)]);
+    }
+    if (mode === 1) {
+      // first the rounds: the player with 3; only when nobody has them, the sole player
+      // not gone (an opponent leaving is a win; one that left after its END is not gone)
+      const top = seats.filter((s) => s[3] >= BomberNet.DM_ROUNDS_TO_WIN);
+      const alive = seats.filter((s) => !s[1].gone);
+      const winner = top.length === 1 ? top[0] : !top.length && alive.length === 1 ? alive[0] : null;
+      if (!winner) return 'MATCH OVER';
+      const [i, e, local] = winner, m = room.byOrder(e.order);
+      if (m && local < m.d.scores.length) m.d.scores[local] += 1;
+      return `PLAYER ${i + 1} WINS THE MATCH`;
+    }
+    for (const [, e, local, , score] of seats) {
+      const m = room.byOrder(e.order);
+      if (m && local < m.d.scores.length) m.d.scores[local] = Math.max(m.d.scores[local], score);
+    }
+    return `GAME OVER - STAGE ${stage}`;
+  }
+}
+
+export function moduleFor(game) {
+  return game === BomberNet.GAME ? new BomberNet() : new GameModule();
+}

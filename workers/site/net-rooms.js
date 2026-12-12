@@ -1,0 +1,754 @@
+// Lasting rooms in the NetRoom Durable Object (BomberNet/docs/rooms-design.md,
+// docs/net-protocol.md "Lasting rooms"; the reference is BomberNet's
+// relay/relay.py, which this follows message for message). The generic layer:
+// address 127, the window of 4, LINE/KEYS/IDLE/FLAGS, the countdown and sitting
+// out, the slot dealing, the gone marker and its stall rule, ENDING, the idle
+// close. The game modules (net-modules.js) say what the lines say and what END
+// means. The list room, the aliases and the failed-join limit come with the
+// registry (step 4); until then a chosen code is refused (row 0 reads
+// `ANNA TAKEN - ROOM KQZT`) and reserved codes get error 7 (net.js).
+//
+// What survives hibernation (an evicted object loses its memory):
+//  - each member's socket attachment (serializeAttachment): its slot, join
+//    order, lobby state, window counts, rows shown, keys, scores, AWAY, and in a
+//    match the highest frame sent and the time of its last input. Written when
+//    it changes: in a match, once per input of that member. Attachments are not
+//    storage, so they cost no rows;
+//  - storage key 'room', written only when the room's state changes (a key that
+//    changes the mode, a countdown, a start, a gone decision, an END, back to
+//    the lobby); the idle time is written at most once a minute;
+//  - the next marker frame, the hashes and the round-trip timing stay in memory.
+//    After a reload the markers start again from F; duplicates are harmless.
+//
+// One alarm, always the earliest deadline (the silence check in a match, the
+// countdown's seconds, the start's 2 s, ENDING, 60 s without input, the idle
+// warning and close). A silent lobby member is checked whenever the object
+// wakes, not with an alarm of its own. It is set again only when it fires or when an earlier deadline
+// appears; inputs never move it (each setAlarm is a row written). The IDLE
+// heartbeat is answered by the runtime (setWebSocketAutoResponse) without
+// waking the object; getWebSocketAutoResponseTimestamp gives its time.
+
+import { moduleFor, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING, clean } from './net-modules.js';
+
+export const RELAY_ADDR = 127;              // the relay itself, as a msg's "to" and "from"
+export const IDLE_LINE = '{"op":"msg","to":127,"data":"80"}';   // the heartbeat, byte for byte
+export const PONG_LINE = '{"op":"pong"}';
+const WINDOW = 4;                           // relay messages unacknowledged per member (the card's MSG_QUEUE)
+const LOBBY_VERSION = 1;
+const AHEAD_MAX = 16;                       // an input at most this far past the member's highest frame
+const HISTORY = 256;
+const FLAGS_WAIT_MS = 2000;                 // the countdown waits at most this long for FLAGS to be acknowledged
+const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most this often
+const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
+const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
+const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
+const K_UP = 0x01, K_DOWN = 0x02, K_RIGHT = 0x04, K_LEFT = 0x08, K_SPACE = 0x10, K_BREAK = 0x80;
+const E_PARAM = 10;
+
+/** The time limits (docs/rooms-design.md, "Settings"): Worker vars, in seconds; here in ms. */
+export function relaySettings(env) {
+  const s = (name, def) => { const v = Number(env?.[name]); return (Number.isFinite(v) && v > 0 ? v : def) * 1000; };
+  const S = {
+    gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
+    silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
+  };
+  S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
+  return S;
+}
+
+export const toHex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+export function fromHex(s) {
+  if (typeof s !== 'string' || !/^(?:[0-9a-fA-F]{2})*$/.test(s)) return null;
+  return Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));
+}
+const int = (v, d) => { const n = Math.trunc(Number(v ?? d)); return Number.isFinite(n) ? n : d; };
+const send = (ws, data) => { try { ws.send(typeof data === 'string' || data instanceof Uint8Array ? data : JSON.stringify(data)); } catch { /* closing */ } };
+
+/** A fresh member's attachment (kind 'L'); `a` is the socket's handshake attachment. */
+export function memberData(a, slot, order, now) {
+  return {
+    kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, game: a.game, code: a.code, create: !!a.create,
+    hello: false, version: 0, local: 1, scores: [0],
+    sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
+    keys: 0, lastSeen: now, lastKey: now,
+    inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
+    highest: -1, lastInputAt: 0, nonzero: false,
+  };
+}
+
+/** The room record of a lasting room, made from a classic one by its creator's HELLO. */
+export function lastingRoom(room, mode, taken, now) {
+  return Object.assign(room, {
+    kind: 'lasting', slots: SLOTS, settings: '', running: false,
+    state: LOBBY, mode, alias: null, taken, listed: true, note: null, idleFrom: now, warned: false,
+    cdBegin: 0, cdDeadline: null, startBy: 0, seed: 0, roster: [], table: [0xFF, 0xFF, 0xFF, 0xFF], total: 0, delay: 3,
+    seenFloor: now, lastInput: now, endBy: 0, startedAt: 0,
+  });
+}
+
+export class Lasting {
+  constructor(host) {
+    this.h = host;                          // the NetRoom: ctx, env, room, tally, destroy
+    this.S = relaySettings(host.env);
+    this.module = moduleFor(host.room.game);
+    this.cache = new Map();                 // ws -> { ws, d (the attachment), saved (its JSON), want }
+    this.dead = new Set();                  // sockets removed from the room (closed by the relay or by the peer)
+    this.markers = new Map();               // a gone entry's order -> its next marker frame
+    this.hashes = new Map();                // frame -> { slot: hash }
+    this.hashHigh = -1;
+    this.alarmAt = null;
+    this.closed = false;
+    this.list = [];
+    this.r = host.room;                     // (kept after the room is deleted: the event in progress ends on it)
+    const { idleFrom, lastInput, ...rest } = host.room;
+    this.savedRoom = JSON.stringify(rest);
+    this.savedIdle = idleFrom;
+  }
+
+  async init() {
+    this.alarmAt = await this.h.ctx.storage.getAlarm();
+    return this;
+  }
+
+  get room() { return this.r; }
+
+  // ---- who is here ----
+  member(ws) {
+    if (this.dead.has(ws)) return null;
+    let m = this.cache.get(ws);
+    if (!m) {
+      let d = null;
+      try { d = ws.deserializeAttachment(); } catch { /* */ }
+      if (!d || d.kind !== 'L') return null;
+      m = { ws, d, saved: JSON.stringify(d), want: null };
+      this.cache.set(ws, m);
+    }
+    return m;
+  }
+
+  /** the present members, in join order: the first is the host */
+  members() {
+    const out = [];
+    for (const ws of this.h.ctx.getWebSockets()) { const m = this.member(ws); if (m) out.push(m); }
+    return out.sort((x, y) => x.d.order - y.d.order);
+  }
+
+  host() { return this.list[0] ?? null; }
+  byOrder(order) { return this.list.find((m) => m.d.order === order) ?? null; }
+  entryOf(m) { return this.room.roster.find((e) => e.order === m.d.order) ?? null; }
+  players() { return this.list.reduce((n, m) => n + (m.d.hello && !m.d.away ? m.d.local : 0), 0); }
+
+  /** the member's last sign of life: any message, or the IDLE the runtime answered */
+  lastSeen(m) {
+    let t = m.d.lastSeen;
+    try { const a = this.h.ctx.getWebSocketAutoResponseTimestamp(m.ws); if (a) t = Math.max(t, a.getTime()); } catch { /* */ }
+    return t;
+  }
+
+  /** an entry's highest frame: from its member's attachment while it is here, else as stored */
+  hi(e) { const m = this.byOrder(e.order); return m ? m.d.highest : e.highest; }
+  /** an entry's last input, reset at the start and after each gone decision */
+  seen(e) { const m = this.byOrder(e.order); return Math.max(this.room.seenFloor, m ? m.d.lastInputAt : 0); }
+
+  /** the last input from anyone: kept in memory, and in each player's attachment for a reload */
+  lastInput() {
+    let t = this.room.lastInput;
+    for (const e of this.room.roster) { const m = this.byOrder(e.order); if (m) t = Math.max(t, m.d.lastInputAt); }
+    return t;
+  }
+
+  nextOrder(now) {
+    let o = now;
+    for (const m of this.list) o = Math.max(o, m.d.order + 1);
+    for (const e of this.room.roster) o = Math.max(o, e.order + 1);
+    return o;
+  }
+
+  roomMsg(m) {
+    return { op: 'room', code: this.room.code, slot: m.d.slot, slots: SLOTS, bytes: this.room.bytes, settings: '' };
+  }
+
+  postMembers() {
+    for (const m of this.list) send(m.ws, { op: 'members', count: this.list.length, ready: 0 });
+  }
+
+  idleReset(now) { this.room.idleFrom = now; this.room.warned = false; }
+
+  // ---- an event: run it, then the timers, then write what changed and set the alarm ----
+  event(now, fn) {
+    if (this.closed) return;
+    this.list = this.members();
+    try { fn(); } catch (err) { console.error('lasting room:', err?.stack ?? String(err)); }
+    if (this.closed) return;
+    this.tick(now);
+    if (this.closed) return;
+    this.persist();
+    this.arm(now);
+  }
+
+  persist() {
+    for (const m of this.cache.values()) {
+      if (this.dead.has(m.ws)) continue;
+      const s = JSON.stringify(m.d);
+      if (s !== m.saved) {
+        try { m.ws.serializeAttachment(m.d); } catch { /* closing */ }
+        m.saved = s;
+      }
+    }
+    const { idleFrom, lastInput, ...rest } = this.room;
+    const s = JSON.stringify(rest);
+    if (s !== this.savedRoom || Math.abs(idleFrom - this.savedIdle) >= IDLE_SAVE_MS) {
+      this.h.ctx.storage.put('room', this.room);
+      this.savedRoom = s;
+      this.savedIdle = idleFrom;
+    }
+  }
+
+  /** the earliest deadline, for the single alarm */
+  deadline(now) {
+    const r = this.room, S = this.S, ds = [];
+    // (a silent lobby member has no deadline of its own: it is checked whenever the object wakes, as
+    // the design says, so that a quiet lobby, whose heartbeats the runtime answers, never wakes for it)
+    if (r.state === LOBBY) ds.push(r.idleFrom + S.idle - (r.warned ? 0 : S.warn));
+    else if (r.state === COUNTDOWN) {
+      if (r.cdDeadline == null) ds.push(r.cdBegin + FLAGS_WAIT_MS);
+      else {
+        const k = this.countdownLeft(now);           // the rows change at each whole second left
+        ds.push(r.cdDeadline - (k - 1) * 1000);
+      }
+    } else if (r.state === STARTING) ds.push(r.startBy);
+    else if (r.state === RUNNING || r.state === ENDING) {
+      if (r.state === ENDING) ds.push(r.endBy);
+      else ds.push(this.lastInput() + S.stall);
+      // the silence check: the latest last input of the members ahead of the lowest, plus GONE_S.
+      // All level, nobody can be lost before one of them sends again: now plus GONE_S at the earliest
+      // (the design's "oldest last-seen plus 5 s", which once past would have the alarm poll)
+      const act = r.roster.filter((e) => !e.gone && !e.ended);
+      if (act.length >= 2) {
+        const his = act.map((e) => this.hi(e)), low = Math.min(...his), top = Math.max(...his);
+        ds.push(low < top
+          ? Math.max(...act.filter((e) => this.hi(e) > low).map((e) => this.seen(e))) + S.gone
+          : Math.max(now, Math.min(...act.map((e) => this.seen(e)))) + S.gone);
+      }
+    }
+    if (!ds.length) return null;
+    return Math.max(Math.min(...ds), now + ALARM_MIN_MS);
+  }
+
+  /** set the alarm only when none is set or this deadline is earlier: never pushed back by events */
+  arm(now) {
+    const d = this.deadline(now);
+    if (d == null) return;
+    if (this.alarmAt == null || d < this.alarmAt) {
+      this.alarmAt = d;
+      this.h.ctx.storage.setAlarm(d);
+    }
+  }
+
+  async alarm(now) {
+    this.alarmAt = null;
+    this.event(now, () => {});
+  }
+
+  // ---- joins and leaves ----
+  /** HELLO from the creator, alone in the classic room it created: the room becomes lasting */
+  convert(ws, a, b, now) {
+    const d = memberData(a, 0, now, now);
+    try { ws.serializeAttachment(d); } catch { /* */ }
+    this.event(now, () => {
+      const m = this.member(ws);
+      this.list = [m];
+      this.postMembers();
+      this.up(m, b, now);
+      this.room.mode = b[3] & 1;
+      // a chosen code: the aliases come with the registry (step 4); until then it is refused
+      if (b.length >= 8 && b.subarray(4, 8).some((x) => x)) this.room.taken = clean(new TextDecoder('latin1').decode(b.subarray(4, 8)));
+    });
+  }
+
+  join(ws, a, now) {
+    this.event(now, () => {
+      const held = new Set(this.list.map((m) => m.d.slot));
+      let slot = 0;
+      while (held.has(slot)) slot++;
+      const d = memberData(a, slot, this.nextOrder(now), now);
+      try { ws.serializeAttachment(d); } catch { /* */ }
+      const m = this.member(ws);
+      this.list.push(m);
+      send(ws, this.roomMsg(m));
+      this.postMembers();
+      this.idleReset(now);
+    });
+  }
+
+  close(ws, now) {
+    const m = this.member(ws);
+    if (m) this.event(now, () => this.remove(m, now));
+    this.dead.add(ws);
+  }
+
+  /** a member leaves (its socket closed, or the relay closed it) */
+  remove(m, now) {
+    if (!this.list.includes(m)) return;
+    const wasHost = m === this.host();
+    const e = this.entryOf(m);
+    if (e && !e.gone && !e.ended && PLAYING.has(this.room.state)) this.lose(e, now, 'closed');   // (one that sent END has finished)
+    this.dead.add(m.ws);
+    this.cache.delete(m.ws);
+    this.list = this.list.filter((x) => x !== m);
+    if (!this.list.length) return this.delete();
+    if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
+    this.postMembers();
+    this.idleReset(now);
+  }
+
+  /** the relay ends a member's connection: `dropped` with its slot (-1: the room closes), then close */
+  drop(m, slot, reason) {
+    send(m.ws, reason ? { op: 'dropped', slot, reason } : { op: 'dropped', slot });
+    try { m.ws.close(1000, reason ?? 'dropped'); } catch { /* */ }
+  }
+
+  delete() {
+    this.closed = true;
+    this.h.destroy().catch((err) => console.error('lasting room:', String(err)));
+  }
+
+  /** idle: every member gets dropped -1 and the room goes */
+  closeRoom() {
+    for (const m of this.list) { this.dead.add(m.ws); this.drop(m, -1, 'idle'); }
+    this.list = [];
+    this.delete();
+  }
+
+  // ---- messages ----
+  onMessage(ws, msg, now) {
+    const m = this.member(ws);
+    if (!m) return;
+    this.event(now, () => {
+      m.d.lastSeen = now;
+      const op = msg.op;
+      if (op === 'msg') {
+        const to = int(msg.to, -1), data = String(msg.data ?? '');
+        if (data.length > 64) return send(ws, { op: 'error', code: E_PARAM, text: 'msg too long' });
+        if (to !== RELAY_ADDR) return send(ws, { op: 'error', code: E_PARAM, text: 'no messages between members in a lasting room' });
+        const b = fromHex(data);
+        if (!b) return send(ws, { op: 'error', code: E_PARAM, text: 'bad data' });
+        if (b.length) this.up(m, b, now);
+      } else if (op === 'input') this.onInput(m, msg, now);
+      else if (op === 'hash') this.onHash(m, msg, now);
+      else if (op === 'ping') send(ws, { op: 'pong', t: msg.t });
+      else if (op === 'ready') { /* the host starts with a key */ }
+      else if (op === 'leave') { this.dead.add(ws); try { ws.close(1000, 'leave'); } catch { /* */ } this.remove(m, now); }
+      else if (op === 'create' || op === 'join') send(ws, { op: 'error', code: E_PARAM, text: 'already in a room' });
+      else send(ws, { op: 'error', code: E_PARAM, text: 'unknown op' });
+    });
+  }
+
+  up(m, b, now) {
+    const k = b[0], d = m.d;
+    if (k === UP_IDLE) send(m.ws, PONG_LINE);                 // (the runtime answers the exact line itself)
+    else if (k === UP_HELLO && b.length >= 3) {
+      if (!d.hello) {
+        d.hello = true; d.version = Math.min(b[1], LOBBY_VERSION);
+        d.local = Math.min(Math.max(b[2], 1), 3);
+        d.scores = Array(d.local).fill(0);
+      }
+    } else if (k === UP_KEYS && b.length >= 3) this.onKeys(m, b[1], b[2], now);
+    else if (k === UP_END) this.onEnd(m, b, now);
+    else if (k === UP_FORFEIT) {
+      const e = this.entryOf(m), st = this.room.state;
+      if (e && d.inMatch && !e.gone && (st === RUNNING || st === ENDING)) {
+        e.forfeited = true;
+        this.lose(e, now, 'forfeit');
+      }
+    }
+  }
+
+  /** KEYS' received count: acknowledges up to it, unless it is above what was sent */
+  ack(m, count, now) {
+    const d = m.d, delta = (count - d.acked) & 0xFF;
+    if (delta === 0 || delta > d.sent - d.acked) return;
+    d.acked += delta;
+    const t = d.sentAt[d.acked - 1];
+    if (t != null) { d.samples.push(now - t); if (d.samples.length > 4) d.samples.shift(); }
+    for (const n of Object.keys(d.sentAt)) if (Number(n) < d.acked) delete d.sentAt[n];
+  }
+
+  onKeys(m, keys, count, now) {
+    const d = m.d, r = this.room;
+    this.ack(m, count, now);
+    const prev = d.keys;
+    d.keys = keys;
+    let edge = keys & ~prev;
+    if (keys & K_BREAK) edge &= ~K_SPACE;    // on the Spectrum BREAK is CAPS SHIFT + SPACE
+    if (keys) {
+      d.lastKey = now;
+      this.idleReset(now);
+      d.away = false;
+    }
+    if (d.inMatch || !edge) return;
+    if (r.state === LOBBY && m === this.host()) {
+      if (edge & (K_UP | K_DOWN)) r.listed = !r.listed;
+      if (edge & (K_LEFT | K_RIGHT)) r.mode ^= 1;
+      if (edge & K_SPACE && this.players() >= 2) this.startCountdown(now);
+    } else if (r.state === COUNTDOWN && edge & K_BREAK) {
+      if (m === this.host()) this.cancel(now, 'START CANCELLED');
+      else if (d.eligible) d.sittingOut = !d.sittingOut;
+    }
+  }
+
+  // ---- the window ----
+  queue(m, payload, tag = null) { m.d.outbox.push([toHex(payload), tag]); }
+
+  /** what the window allows: the queued messages first, then the rows that changed, then NOPs */
+  flush(m, now) {
+    const d = m.d;
+    if (!d.hello || this.dead.has(m.ws)) return;
+    while (d.sent - d.acked < WINDOW) {
+      let hex, tag = null;
+      if (d.outbox.length) [hex, tag] = d.outbox.shift();
+      else if (d.inMatch) break;
+      else {
+        const want = m.want ?? [];
+        const i = want.findIndex((w, i) => !d.rows[i] || d.rows[i][0] !== w[0] || d.rows[i][1] !== w[1]);
+        if (i >= 0) {
+          d.rows[i] = want[i];
+          const [text, hl] = want[i];
+          hex = toHex([DN_LINE, i | (hl ? 0x80 : 0)]) + toHex(new TextEncoder().encode(text));
+        } else if (d.nops && d.sent === d.acked) {
+          d.nops--;
+          hex = toHex([DN_NOP]);
+        } else break;
+      }
+      const number = d.sent;
+      send(m.ws, { op: 'msg', from: RELAY_ADDR, data: hex });
+      d.sentAt[number] = now;
+      d.sent++;
+      if (tag === 'flags') d.flagsNumber = number;
+      else if (tag === 'setup') d.setupSent = true;
+    }
+  }
+
+  // ---- the countdown ----
+  startCountdown(now) {
+    const r = this.room;
+    Object.assign(r, { state: COUNTDOWN, note: null, cdBegin: now, cdDeadline: null });
+    for (const m of this.list) {
+      m.d.sittingOut = false;
+      if (m.d.hello && !m.d.inMatch) {
+        m.d.eligible = true;
+        m.d.flagsNumber = null;
+        this.queue(m, [DN_FLAGS, FLAG_BREAK], 'flags');
+      }
+    }
+  }
+
+  countdownLeft(now) {
+    const r = this.room;
+    if (r.cdDeadline == null) return Math.max(1, Math.ceil(this.S.countdown / 1000));
+    return Math.max(1, Math.ceil((r.cdDeadline - now) / 1000 - 1e-9));
+  }
+
+  flagsOff() {
+    for (const m of this.list) if (m.d.eligible) { this.queue(m, [DN_FLAGS, 0]); m.d.eligible = false; }
+  }
+
+  cancel(now, note) {
+    this.flagsOff();
+    for (const m of this.list) m.d.sittingOut = false;
+    this.room.state = LOBBY;
+    this.room.note = note;
+    this.idleReset(now);
+  }
+
+  rtt(m) { return m.d.samples.length ? Math.max(...m.d.samples) : null; }
+
+  lobbyDelay() { return this.matchDelay(this.list.filter((m) => m.d.hello && !m.d.away)); }
+
+  /** ceil((r1 + r2) / 2 / 60 ms) for the two slowest machines; one machine: ceil(r1 / 60 ms) */
+  matchDelay(ms) {
+    const r = ms.map((m) => this.rtt(m)).filter((x) => x != null).sort((a, b) => b - a);
+    if (!r.length) return 3;
+    const d = ms.length === 1 ? r[0] : (r[0] + (r.length > 1 ? r[1] : r[0])) / 2;
+    return Math.min(Math.max(Math.ceil(d / 60 - 1e-9), 1), 8);
+  }
+
+  endCountdown(now) {
+    const r = this.room;
+    const play = this.list.filter((m) => m.d.eligible && !m.d.sittingOut && !m.d.away && !m.d.inMatch);
+    if (play.reduce((n, m) => n + m.d.local, 0) < 2) return this.cancel(now, 'NOT ENOUGH PLAYERS');
+    this.flagsOff();
+    const host = this.host();
+    play.sort((x, y) => (x === host ? 0 : 1) - (y === host ? 0 : 1) || x.d.order - y.d.order);   // the host gets slot 0
+    r.roster = [];
+    this.markers.clear();
+    play.forEach((m, i) => {
+      if (m.d.slot !== i) { m.d.slot = i; send(m.ws, this.roomMsg(m)); }
+      r.roster.push({ order: m.d.order, slot: i, seated: false, gone: false, F: 0, ended: false, end: null, forfeited: false, highest: -1 });
+    });
+    r.table = [0xFF, 0xFF, 0xFF, 0xFF];
+    let p = 0;
+    for (const e of r.roster) {                // seat the players in slot order, up to 4
+      const m = this.byOrder(e.order);
+      for (let local = 0; local < m.d.local; local++) {
+        if (p < 4) { r.table[p++] = e.slot * 4 + local; e.seated = true; }
+      }
+    }
+    r.total = p;
+    r.delay = this.matchDelay(play);
+    for (const m of play) {
+      Object.assign(m.d, { inMatch: true, setupSent: false, highest: -1, lastInputAt: 0, nonzero: false });
+      this.queue(m, this.module.setup(this), 'setup');
+    }
+    r.state = STARTING;
+    r.startBy = now + FLAGS_WAIT_MS;
+  }
+
+  sendStart(now) {
+    const r = this.room;
+    let seed = r.seed;
+    while (seed === r.seed) seed = 1 + Math.floor(Math.random() * 0xFFFF);
+    r.seed = seed;
+    const mask = r.roster.reduce((x, e) => x | (1 << e.slot), 0);
+    this.hashes.clear();
+    this.hashHigh = -1;
+    r.lastInput = r.seenFloor = r.startedAt = now;
+    for (const e of r.roster) {
+      const m = this.byOrder(e.order);
+      if (!e.gone && m) send(m.ws, { op: 'start', seed, frame: 0, mask });
+    }
+    r.state = RUNNING;
+    this.advanceMarkers();
+    const first = !r.started;
+    r.started = true;
+    this.h.tallyLater(['net-games', r.game], ['net-seats', r.total],
+      ...r.roster.map((e) => ['net-platform', this.byOrder(e.order)?.d.platform ?? 'other']),
+      ...(first ? [['net-rooms', 'started']] : []));
+  }
+
+  // ---- the match ----
+  /** a member's roster entry while it plays: not gone, in the match, the match running */
+  playing(m) {
+    const e = this.entryOf(m), st = this.room.state;
+    if (!e || e.gone || !m.d.inMatch || (st !== RUNNING && st !== ENDING)) return null;
+    return e;
+  }
+
+  sendInput(slot, frame, data, exclude = null) {
+    const text = JSON.stringify({ op: 'input', frame, slot, data });
+    const blob = new Uint8Array([slot, frame & 0xFF, (frame >> 8) & 0xFF, ...fromHex(data)]);
+    for (const e of this.room.roster) {
+      if (e === exclude || e.gone) continue;
+      const m = this.byOrder(e.order);
+      if (m && m.d.inMatch) send(m.ws, m.d.bin ? blob : text);
+    }
+  }
+
+  onInput(m, msg, now) {
+    const e = this.playing(m);
+    if (!e) return;                            // not playing: a late line after a forfeit, a waiting member
+    const frame = int(msg.frame, -1), raw = fromHex(String(msg.data ?? '')) ?? new Uint8Array(0);
+    if (frame < 0 || raw.length !== this.room.bytes) return send(m.ws, { op: 'error', code: E_PARAM, text: 'bad input' });
+    if (frame > m.d.highest + AHEAD_MAX || frame > 0xFFFF) return send(m.ws, { op: 'error', code: E_PARAM, text: 'frame too far ahead' });
+    m.d.highest = Math.max(m.d.highest, frame);
+    m.d.lastInputAt = this.room.lastInput = now;
+    if (!m.d.nonzero && this.module.playersNonzero(raw)) m.d.nonzero = true;
+    this.sendInput(e.slot, frame, toHex(raw), e);
+    this.advanceMarkers();
+  }
+
+  onHash(m, msg, now) {
+    const e = this.playing(m);
+    if (!e) return;
+    const frame = int(msg.frame, -1), h = int(msg.hash, 0) & 0xFFFF;
+    // a frame the member has run (its input went first), within the kept history
+    if (frame < 0 || frame > m.d.highest || frame < this.hashHigh - HISTORY) return;
+    const hs = this.hashes.get(frame) ?? {};
+    hs[e.slot] = h;
+    this.hashes.set(frame, hs);
+    if (frame > this.hashHigh) {
+      this.hashHigh = frame;
+      for (const f of this.hashes.keys()) if (f < frame - HISTORY) this.hashes.delete(f);
+    }
+    if (new Set(Object.values(hs)).size > 1) {
+      for (const x of this.room.roster) {
+        const xm = this.byOrder(x.order);
+        if (!x.gone && xm && xm.d.inMatch) send(xm.ws, { op: 'desync', frame });
+      }
+      this.h.tallyLater(['net-problem', 'desync']);
+      this.backToLobby(now, 'DESYNC - MATCH VOID', 'desync');
+    }
+  }
+
+  onEnd(m, b, now) {
+    const r = this.room;
+    if (r.state === ENDING && now >= r.endBy) return this.step(now);    // the wait is over: a late END does not count
+    const e = this.playing(m);
+    if (!e || e.ended || b.length < this.module.endLen) return;
+    e.ended = true;
+    e.end = toHex(b);
+    e.highest = m.d.highest;
+    if (r.state === RUNNING) { r.state = ENDING; r.endBy = now + this.S.end; }
+  }
+
+  /** the gone slots' markers, up to the highest frame any other roster member sent, 16 at a time */
+  advanceMarkers() {
+    const r = this.room;
+    if (r.state !== RUNNING && r.state !== ENDING) return;
+    const live = r.roster.filter((e) => !e.gone);
+    if (!live.length) return;
+    const upto = Math.max(...live.map((e) => this.hi(e)));
+    const marker = 'ff'.repeat(r.bytes);
+    for (const g of r.roster) {
+      if (!g.gone) continue;
+      let n = this.markers.get(g.order) ?? g.F;
+      const last = Math.min(upto, n + AHEAD_MAX - 1);      // the rest with the next inputs
+      for (; n <= last; n++) this.sendInput(g.slot, n, marker);
+      this.markers.set(g.order, n);
+    }
+  }
+
+  /** a roster member is lost (its socket closed, a forfeit, the others stalled waiting for it):
+   * from F = its highest frame + 1 its slot carries the marker */
+  lose(e, now, how) {
+    e.gone = true;
+    e.highest = this.hi(e);
+    e.F = e.highest + 1;
+    this.markers.set(e.order, e.F);
+    this.room.seenFloor = now;
+    const m = this.byOrder(e.order);
+    if (m && how === 'forfeit') {
+      m.d.inMatch = false;
+      m.d.lastSeen = now;                        // back in the lobby: its silence counts from here
+      send(m.ws, this.roomMsg(m));
+      m.d.rows = Array(ROWS).fill(null);
+      m.d.keys = 0xFF;                           // a key held from the match is not a press
+    } else if (m && how === 'stall') {         // closed, and out of the room
+      m.d.inMatch = false;
+      this.drop(m, m.d.slot);
+      this.remove(m, now);
+      if (this.closed) return;
+    }
+    if (how !== 'forfeit') this.h.tallyLater(['net-problem', 'player lost']);
+    this.advanceMarkers();
+  }
+
+  /** the stall rule, once per check on one snapshot: the lowest active member, strictly behind
+   * the highest, is lost when every active member ahead of it has sent nothing for GONE_S */
+  goneCheck(now) {
+    const act = this.room.roster.filter((e) => !e.gone && !e.ended);
+    if (act.length < 2) return;
+    const hi = new Map(act.map((e) => [e, this.hi(e)]));
+    const low = Math.min(...hi.values()), top = Math.max(...hi.values());
+    if (low >= top) return;
+    const ahead = act.filter((e) => hi.get(e) > low);
+    if (ahead.every((e) => now - this.seen(e) >= this.S.gone)) {
+      for (const e of act.filter((x) => hi.get(x) === low)) this.lose(e, now, 'stall');
+    }
+  }
+
+  finish(now) {
+    const r = this.room;
+    if (!r.roster.some((e) => e.seated && !e.gone)) return this.backToLobby(now, 'NOBODY LEFT - MATCH VOID', 'nobody left');
+    const ends = r.roster.filter((e) => !e.gone && e.end).map((e) => fromHex(e.end));
+    const same = (x, y) => x.subarray(1, 5).every((v, i) => v === y[1 + i]);
+    let note, how = 'finished';
+    if (ends.length && ends.every((x) => same(x, ends[0]))) {
+      note = this.module.score(this, ends[0]);
+      if (this.module.watchesAway) {
+        for (const e of r.roster) {
+          const m = this.byOrder(e.order);
+          if (e.seated && !e.gone && m && !m.d.nonzero) m.d.away = true;
+        }
+      }
+    } else { note = 'RESULTS DIFFER - NO SCORE'; how = 'results differ'; }
+    this.backToLobby(now, note, how);
+  }
+
+  backToLobby(now, note, how) {
+    const r = this.room;
+    for (const e of r.roster) {
+      const m = this.byOrder(e.order);
+      if (m && m.d.inMatch) {
+        m.d.inMatch = false;
+        m.d.lastSeen = now;                      // back in the lobby: its silence counts from here
+        send(m.ws, this.roomMsg(m));
+        m.d.rows = Array(ROWS).fill(null);
+        m.d.keys = 0xFF;                         // a key held from the match is not a press
+      }
+    }
+    for (const m of this.list) m.d.sittingOut = false;
+    if (r.startedAt) {
+      const seconds = Math.round((now - r.startedAt) / 1000);
+      this.h.tallyLater(['net-seconds', r.game, seconds], ['net-seat-seconds', r.game, seconds * r.total], ['net-ends', how]);
+    }
+    r.roster = [];
+    r.startedAt = 0;
+    r.state = LOBBY;
+    r.note = note;
+    this.idleReset(now);
+    this.postMembers();
+  }
+
+  // ---- time ----
+  /** the state machine's moves that depend on the time or on acknowledgements */
+  step(now) {
+    const r = this.room;
+    if (r.state === COUNTDOWN) {
+      if (r.cdDeadline == null) {
+        const el = this.list.filter((m) => m.d.eligible);
+        if (el.every((m) => m.d.flagsNumber != null && m.d.acked > m.d.flagsNumber) || now - r.cdBegin >= FLAGS_WAIT_MS) {
+          r.cdDeadline = now + this.S.countdown;
+        }
+      } else if (now >= r.cdDeadline) this.endCountdown(now);
+    }
+    if (r.state === STARTING) {
+      const pending = r.roster.filter((e) => !e.gone && !this.byOrder(e.order)?.d.setupSent);
+      if (pending.length && now < r.startBy) return;
+      for (const e of pending) this.lose(e, now, 'stall');   // its window stayed full: lost before frame 0
+      if (this.closed) return;
+      this.sendStart(now);
+    }
+    if (r.state === RUNNING || r.state === ENDING) {
+      if (!r.roster.some((e) => e.seated && !e.gone)) this.backToLobby(now, 'NOBODY LEFT - MATCH VOID', 'nobody left');
+      else if (r.state === ENDING && r.roster.every((e) => e.gone || e.ended)) this.finish(now);
+      else if (r.state === ENDING && now >= r.endBy) {
+        for (const e of r.roster.filter((x) => !x.gone && !x.ended)) this.lose(e, now, 'stall');
+        if (!this.closed) this.finish(now);
+      } else if (r.state === RUNNING && now - this.lastInput() >= this.S.stall) {
+        this.backToLobby(now, 'NO INPUT - MATCH VOID', 'timed out');
+      }
+    }
+  }
+
+  tick(now) {
+    const r = this.room, S = this.S;
+    for (const m of [...this.list]) {          // silence: lobby members only
+      if (!m.d.inMatch && now - this.lastSeen(m) >= S.silent) {
+        this.drop(m, m.d.slot);
+        this.remove(m, now);
+        if (this.closed) return;
+      }
+    }
+    if (r.state === RUNNING || r.state === ENDING) this.goneCheck(now);
+    if (this.closed) return;
+    if (r.state === LOBBY) {
+      if (now - r.idleFrom >= S.idle) return this.closeRoom();
+      r.warned = now - r.idleFrom >= S.idle - S.warn;
+    }
+    this.refresh(now);
+  }
+
+  /** the state's next moves, then each member's rows, then what the windows allow (twice: a SETUP
+   * that just went out lets the start follow at once) */
+  refresh(now) {
+    for (let pass = 0; pass < 2 && !this.closed; pass++) {
+      this.step(now);
+      if (this.closed) return;
+      for (const m of this.list) {
+        if (m.d.hello && !m.d.inMatch) m.want = this.module.rows(this, m, now);
+        this.flush(m, now);
+      }
+    }
+  }
+}

@@ -21,6 +21,9 @@
   "send_email": [{ "name": "REPORT_MAIL" }],
   // Multiplayer relay (workers/site/net.js): one Durable Object per room, SQLite-backed
   // (the only kind on the free plan), reached through /net.
+  // Lasting rooms' time limits are optional vars (workers/site/net-rooms.js, relaySettings):
+  // RELAY_GONE_S 5, RELAY_END_S 10, RELAY_STALL_S 60, RELAY_SILENT_S 30, RELAY_IDLE_S 600,
+  // RELAY_COUNTDOWN_S 4 when unset. Only tests shorten them (wrangler dev --var NAME:value).
   "durable_objects": { "bindings": [{ "name": "NET_ROOM", "class_name": "NetRoom" }] },
   "migrations": [{ "tag": "v1-netroom", "new_sqlite_classes": ["NetRoom"] }],
   "d1_databases": [

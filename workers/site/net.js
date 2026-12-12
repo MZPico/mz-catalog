@@ -19,6 +19,13 @@
 //                                  (the machine ids of the title's ports); else
 //                                  the connection's own signs are read, see platformOf
 //
+// Lasting rooms (BomberNet/docs/rooms-design.md, docs/net-protocol.md "Lasting
+// rooms"): a room stays classic, exactly as below, until its creator, alone in it,
+// sends HELLO to address 127. From then on net-rooms.js runs it: the relay drives
+// the lobby, starts the matches, deals the slots and marks lost members gone.
+// Reserved codes (with I or O: LIST and the rest) are refused with error 7 until
+// the list room comes with the registry.
+//
 // Free-plan budget: incoming WebSocket messages count 20:1, outgoing are free;
 // a 4-player room at 17 inputs/s per member is ~3.5 requests/s.
 //
@@ -29,6 +36,8 @@
 //   net-seats 1..4, net-platform <machine>     per game started, per seat
 //   net-ends, net-problem, net-spectators      how they ended, what went wrong
 
+import { Lasting, lastingRoom, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
+
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
 const ALARM_PUSH_MS = 60 * 1000;      // inputs push the idle alarm back at most once a minute: each setAlarm is a
@@ -36,6 +45,7 @@ const ALARM_PUSH_MS = 60 * 1000;      // inputs push the idle alarm back at most
                                       // 100,000 a day), and inputs come about 17 a second per player
 const HISTORY = 256;
 const E_BUILD = 6, E_ROOM = 7, E_NOROOM = 8, E_PARAM = 10;
+const LASTING_SLOTS = 4;              // machines in a lasting room
 
 export function roomCode() {
   const a = new Uint8Array(4);
@@ -70,12 +80,19 @@ export class NetRoom {
     this.room = undefined;              // loaded from storage on first use
     this.inputs = new Map();            // frame -> { slot: hex }   (memory only)
     this.hashes = new Map();            // frame -> { slot: hash }
+    this.lasting = null;                // a lasting room's state machine (net-rooms.js)
+    // A lasting room's heartbeat (IDLE) is answered by the runtime: a quiet lobby never wakes the object.
+    try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(IDLE_LINE, PONG_LINE)); } catch { /* */ }
   }
 
   async load() {
     if (this.room === undefined) this.room = (await this.ctx.storage.get('room')) ?? null;
+    if (this.room?.kind === 'lasting' && !this.lasting) this.lasting = await new Lasting(this).init();
     return this.room;
   }
+
+  /** a count that need not hold anything up */
+  tallyLater(...rows) { this.tally(...rows).catch(() => {}); }
 
   async save() {
     await this.ctx.storage.put('room', this.room);
@@ -168,6 +185,22 @@ export class NetRoom {
     await this.load();
     const op = msg.op;
 
+    if (this.lasting) {                      // a lasting room: its members, and joins to it
+      if (a?.kind === 'L') return this.lasting.onMessage(ws, msg, Date.now());
+      if (a?.slot === -2 && op === 'join' && !a.create) {
+        if (Number(msg.build ?? 0) !== this.room.build) {
+          send(ws, { op: 'error', code: E_BUILD, text: 'build mismatch' });
+          return this.tally(['net-problem', 'version mismatch']);
+        }
+        if (this.lasting.members().length >= LASTING_SLOTS) return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
+        const firstGuest = !this.room.joined;
+        this.room.joined = true;
+        this.lasting.join(ws, a, Date.now());
+        if (firstGuest) this.tallyLater(['net-rooms', 'joined']);
+        return;
+      }
+    }
+
     if (a.slot === -2) {
       if (op === 'create' && a.create) {
         if (this.room) return send(ws, { op: 'error', code: E_PARAM, text: 'room exists' });
@@ -175,7 +208,7 @@ export class NetRoom {
         if (!(slots >= 1 && slots <= 4 && bytes >= 1 && bytes <= 4)) return send(ws, { op: 'error', code: E_PARAM, text: 'slots 1..4, bytes 1..4' });
         this.room = { game: a.game, code: a.code, build: Number(msg.build ?? 0), slots, bytes, settings: String(msg.settings ?? ''), running: false, seed: 0 };
         await this.save();
-        ws.serializeAttachment({ ...a, slot: 0, ready: false });
+        ws.serializeAttachment({ ...a, slot: 0, ready: false, creator: true });   // only it may make the room lasting
         send(ws, { op: 'room', code: a.code, slot: 0, slots, bytes, settings: this.room.settings });
         this.broadcast({ op: 'members', count: 1, ready: 0 });
         await this.tally(['net-rooms', 'created']);
@@ -266,6 +299,7 @@ export class NetRoom {
       case 'msg': {
         const to = Number(msg.to ?? -1), data = String(msg.data ?? '');
         if (data.length > 64) return send(ws, { op: 'error', code: E_PARAM, text: 'msg too long' });
+        if (to === RELAY_ADDR) return this.toLasting(ws, a, data);   // to the relay: HELLO makes the room lasting
         const out = { op: 'msg', from: a.slot, data };
         if (to < 0) this.broadcast(out, ws);
         else { const m = this.members().get(to); if (m) send(m.ws, out); }
@@ -281,17 +315,47 @@ export class NetRoom {
     }
   }
 
+  /** The creator's HELLO, alone in the room it created and before any match: the room becomes
+   * lasting. Anything else to address 127 in a classic room is dropped, as before. */
+  async toLasting(ws, a, data) {
+    const b = fromHex(data);
+    if (!b || b.length < 4 || b[0] !== 0x81 || !a.creator || a.slot !== 0 || this.room.running) return;
+    for (const s of this.sockets()) {
+      if (s === ws) continue;
+      const x = s.deserializeAttachment();
+      if (x && x.slot >= -1) return;           // a member or a spectator besides the creator
+    }
+    const now = Date.now();
+    this.room = lastingRoom(this.room, b[3] & 1, null, now);
+    this.inputs.clear(); this.hashes.clear();
+    this.lasting = await new Lasting(this).init();
+    this.lasting.savedRoom = '';               // written with the conversion
+    this.lasting.convert(ws, a, b, now);
+  }
+
   trim(map, frame) {
     if (map.size > HISTORY * 2) for (const k of map.keys()) if (k < frame - HISTORY) map.delete(k);
   }
 
   // 1000, 1001 and 1005 are a client closing on purpose; the rest is a connection lost.
-  async webSocketClose(ws, code) { await this.gone(ws, [1000, 1001, 1005].includes(code)); }
+  // The peer's Close is answered (the closing handshake), else the peer waits for its own timeout.
+  async webSocketClose(ws, code, reason) {
+    try {
+      if (code === 1000 || (code >= 3000 && code <= 4999)) ws.close(code, reason);
+      else ws.close();
+    } catch { /* already closed */ }
+    await this.gone(ws, [1000, 1001, 1005].includes(code));
+  }
   async webSocketError(ws) { await this.gone(ws, false); }
 
   async gone(ws, clean) {
     const a = ws.deserializeAttachment();
     await this.load();
+    if (this.lasting) {
+      this.lasting.close(ws, Date.now());
+      if (this.room && this.sockets().every((s) => s === ws || this.lasting?.dead.has(s))) await this.destroy();
+      return;
+    }
     if (a && a.slot >= 0 && this.room) {
       this.broadcast({ op: 'dropped', slot: a.slot }, ws);
       if (this.room.running) await this.endGame(clean ? 'left' : 'connection lost');
@@ -301,6 +365,7 @@ export class NetRoom {
 
   async alarm() {
     await this.load();
+    if (this.lasting) return this.lasting.alarm(Date.now());
     if (this.room?.running) await this.endGame('timed out');
     this.broadcast({ op: 'dropped', slot: -1, reason: 'timeout' });
     for (const ws of this.sockets()) { try { ws.close(1000, 'timeout'); } catch { /* */ } }
@@ -309,10 +374,20 @@ export class NetRoom {
 
   async destroy() {
     this.room = null;
+    this.lasting = null;
     this.inputs.clear(); this.hashes.clear();
     await this.ctx.storage.deleteAll();
     await this.ctx.storage.deleteAlarm();
   }
+}
+
+/** Answer a socket with an error and close it, as a room does for an unknown code. */
+function refuse(code, text) {
+  const [client, server] = Object.values(new WebSocketPair());
+  server.accept();
+  send(server, { op: 'error', code, text });
+  server.close(1000, text);
+  return new Response(null, { status: 101, webSocket: client });
 }
 
 /** Front-Worker handler for /net: pick a free code on create, then hand the upgrade to the room. */
@@ -335,6 +410,10 @@ export async function netUpgrade(request, env) {
     if (!code) return new Response('no free room code', { status: 503 });
   } else if (!/^[A-Z]{4}$/.test(code)) {
     return new Response('bad code', { status: 400 });
+  } else if (/[IO]/.test(code)) {
+    // A reserved code (LIST and any other with I or O): never a room. The list room comes
+    // with the registry; until then error 7, as for an unknown code, without a Durable Object.
+    return refuse(E_ROOM, code === 'LIST' ? 'no list room yet' : 'reserved code');
   }
   const id = env.NET_ROOM.idFromName(`${game}:${code}`);
   const target = new URL(request.url);
