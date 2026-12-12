@@ -1,8 +1,8 @@
 title: "BomberNet"
 web: true
 network: true
-version: "0.3.0"
-release: https://github.com/MZPico/BomberNet/releases/tag/v0.3.0
+version: "0.3.1"
+release: https://github.com/MZPico/BomberNet/releases/tag/v0.3.1
 play: /bombernet/                       # the game compiled to WebAssembly (BomberNet c/platform/web), not the emulated MZ-800
 year: 2026
 publisher: "MZPico"
@@ -13,7 +13,7 @@ original:
 machine: mz-700
 genre: [game]
 files:
-  - path: bombernet-0.3.0-mz800.mzf
+  - path: bombernet-0.3.1-mz800.mzf
     kind: standard
     note: "The Sharp MZ-800 build (the MZ-700 plays locally); online rooms need an MZPico with a Pico W and Wi-Fi enabled, or a Unicard with the NET firmware and a relay of your own."
 description:
@@ -107,7 +107,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/mz-800.md
     name: "Sharp MZ-800"
     files:
-      - { path: bombernet-0.3.0-mz800.mzf, label: ".mzf" }
+      - { path: bombernet-0.3.1-mz800.mzf, label: ".mzf" }
     needs:
       en: "A Sharp MZ-800; an MZPico loads it straight from this catalog. The MZ-700 plays locally."
       cs: "Sharp MZ-800; MZPico ho nahraje přímo z tohoto katalogu. Na MZ-700 se hraje bez sítě."
@@ -127,7 +127,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/zx-spectrum-48k.md
     name: "ZX Spectrum 48K"
     files:
-      - { path: bombernet-0.3.0-zx-spectrum-48k.tap, label: ".tap" }
+      - { path: bombernet-0.3.1-zx-spectrum-48k.tap, label: ".tap" }
     needs:
       en: "A ZX Spectrum 48K or larger; LOAD \"\" (on a Spectranext choose 48 BASIC first). Also runs in FuseX."
       cs: "ZX Spectrum 48K nebo větší; LOAD \"\" (na Spectranextu nejdřív zvolte 48 BASIC). Běží i ve FuseX."
@@ -147,7 +147,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/element-zx-128k-esp01.md
     name: "eLeMeNt ZX, 128K mode, with an ESP-01"
     files:
-      - { path: bombernet-0.3.0-zx-spectrum-128k-esp01.tap, label: ".tap" }
+      - { path: bombernet-0.3.1-zx-spectrum-128k-esp01.tap, label: ".tap" }
     needs:
       en: "An eLeMeNt ZX board in its ZX Spectrum 128K mode, with its ESP-01 Wi-Fi module. Milan Stava's port; written for the MB03+ interface too, untried there."
       cs: "Deska eLeMeNt ZX v režimu ZX Spectrum 128K s jejím Wi-Fi modulem ESP-01. Port Milana Stavy; psaný i pro rozhraní MB03+, tam nevyzkoušený."
@@ -163,12 +163,40 @@ ports:
       cs: "Jako na Spectru 48K; tóny z AY."
       de: "Wie beim Spectrum 48K; die Töne über den AY."
       ja: "Spectrum 48K 版と同じ。効果音は AY から。"
+    limits:
+      en: "Experimental: not yet tried on a real eLeMeNt ZX. Reports from real hardware are welcome."
+      cs: "Experimentální: na skutečném eLeMeNtu ZX zatím nevyzkoušeno. Zprávy ze skutečného hardwaru vítány."
+      de: "Experimentell: auf einem echten eLeMeNt ZX noch nicht ausprobiert. Berichte von echter Hardware sind willkommen."
+      ja: "試験的: 実機の eLeMeNt ZX ではまだ試されていません。実機での報告を歓迎します。"
+  - machine: zx-spectrum-next
+    guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/zx-spectrum-next.md
+    name: "ZX Spectrum Next"
+    needs:
+      en: "A ZX Spectrum Next and the eLeMeNt ZX's 128K tape (above): in NextZXOS's Browser, choose the tape and \"1, 128K mode\". Also runs in ZEsarUX."
+      cs: "ZX Spectrum Next a 128K páska eLeMeNtu ZX (výše): v Browseru NextZXOS vyberte pásku a „1, 128K mode“. Běží i v ZEsarUX."
+      de: "Ein ZX Spectrum Next und das 128K-Band des eLeMeNt ZX (oben): im Browser von NextZXOS das Band wählen und „1, 128K mode“. Läuft auch in ZEsarUX."
+      ja: "ZX Spectrum Next と、上の eLeMeNt ZX 用 128K テープ。NextZXOS の Browser でテープを選び「1, 128K mode」を選択。ZEsarUX でも動きます。"
+    network:
+      en: "The Next's own Wi-Fi module, joined to your network beforehand."
+      cs: "Vlastní Wi-Fi modul Nextu, předem připojený k vaší síti."
+      de: "Das eigene WLAN-Modul des Next, vorher mit Ihrem Netz verbunden."
+      ja: "Next 内蔵の Wi-Fi モジュール (事前にネットワークへ接続しておくこと)。"
+    keys:
+      en: "As on the Spectrum 48K; the tones on the AY."
+      cs: "Jako na Spectru 48K; tóny z AY."
+      de: "Wie beim Spectrum 48K; die Töne über den AY."
+      ja: "Spectrum 48K 版と同じ。効果音は AY から。"
+    limits:
+      en: "Experimental: tried on an emulated Next, not yet on a real one. Reports from real hardware are welcome."
+      cs: "Experimentální: vyzkoušeno na emulovaném Nextu, na skutečném zatím ne. Zprávy ze skutečného hardwaru vítány."
+      de: "Experimentell: auf einem emulierten Next erprobt, auf einem echten noch nicht. Berichte von echter Hardware sind willkommen."
+      ja: "試験的: エミュレーターの Next では動作確認済みですが、実機ではまだです。実機での報告を歓迎します。"
   - machine: amstrad-cpc
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amstrad-cpc.md
     name: "Amstrad CPC"
     files:
-      - { path: bombernet-0.3.0-amstrad-cpc.dsk, label: "disk image" }
-      - { path: bombernet-0.3.0-amstrad-cpc.cpc, label: "program" }
+      - { path: bombernet-0.3.1-amstrad-cpc.dsk, label: "disk image" }
+      - { path: bombernet-0.3.1-amstrad-cpc.cpc, label: "program" }
     needs:
       en: "A CPC 464 or larger, 64 KB; run the program from the disk."
       cs: "CPC 464 nebo větší, 64 KB; program se spouští z disku."
@@ -188,7 +216,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-xl.md
     name: "Atari XL/XE"
     files:
-      - { path: bombernet-0.3.0-atari-xl.xex, label: ".xex" }
+      - { path: bombernet-0.3.1-atari-xl.xex, label: ".xex" }
     needs:
       en: "An Atari XL/XE with 64 KB; load the .xex from a disk or a FujiNet."
       cs: "Atari XL/XE s 64 KB; .xex se nahrává z disku nebo z FujiNetu."
@@ -213,8 +241,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/c64.md
     name: "Commodore 64"
     files:
-      - { path: bombernet-0.3.0-c64.d64, label: "disk image" }
-      - { path: bombernet-0.3.0-c64.prg, label: "program" }
+      - { path: bombernet-0.3.1-c64.d64, label: "disk image" }
+      - { path: bombernet-0.3.1-c64.prg, label: "program" }
     needs:
       en: "Any Commodore 64, PAL or NTSC."
       cs: "Jakýkoli Commodore 64, PAL i NTSC."
@@ -234,8 +262,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amiga.md
     name: "Amiga"
     files:
-      - { path: bombernet-0.3.0-amiga.adf, label: "bootable floppy" }
-      - { path: bombernet-0.3.0-amiga, label: "program" }
+      - { path: bombernet-0.3.1-amiga.adf, label: "bootable floppy" }
+      - { path: bombernet-0.3.1-amiga, label: "program" }
     needs:
       en: "Any Amiga with Kickstart 2.04 or later, 512 KB of chip RAM (1 MB in all recommended); the floppy boots."
       cs: "Jakákoli Amiga s Kickstartem 2.04 a novějším, 512 KB chip RAM (doporučen 1 MB celkem); disketa je bootovací."
@@ -255,8 +283,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-st.md
     name: "Atari ST"
     files:
-      - { path: bombernet-0.3.0-atari-st.st, label: "bootable floppy" }
-      - { path: bombernet-0.3.0-atari-st.prg, label: "program" }
+      - { path: bombernet-0.3.1-atari-st.st, label: "bootable floppy" }
+      - { path: bombernet-0.3.1-atari-st.prg, label: "program" }
     needs:
       en: "An ST, STE, Mega ST or Mega STE with 512 KB or more and a colour monitor; the floppy boots. Also runs in Hatari."
       cs: "ST, STE, Mega ST nebo Mega STE s 512 KB nebo více a barevným monitorem; disketa je bootovací. Běží i v Hatari."
@@ -276,8 +304,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/pc-dos.md
     name: "IBM PC (DOS)"
     files:
-      - { path: bombernet-0.3.0-pc-dos.exe, label: "program" }
-      - { path: bombernet-0.3.0-pc-dos.img, label: "floppy image" }
+      - { path: bombernet-0.3.1-pc-dos.exe, label: "program" }
+      - { path: bombernet-0.3.1-pc-dos.img, label: "floppy image" }
     needs:
       en: "Any PC from an 8088 up, DOS 3 or FreeDOS; CGA, EGA or VGA; PC speaker, AdLib or Sound Blaster. BOMBER /? lists the switches."
       cs: "Jakékoli PC od 8088 výš, DOS 3 nebo FreeDOS; CGA, EGA nebo VGA; PC speaker, AdLib nebo Sound Blaster. BOMBER /? vypíše přepínače."
