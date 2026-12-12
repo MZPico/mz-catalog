@@ -200,7 +200,13 @@ export class NetRoom {
         const firstGuest = !this.room.joined;
         this.room.joined = true;                 // (written with the join)
         // full is decided inside the room's event, after the silent members are removed
-        if (!this.lasting.join(ws, a, Date.now())) {
+        const got = this.lasting.join(ws, a, Date.now());
+        if (got === 'gone') {                    // every member was silent: the room is deleted
+          send(ws, { op: 'error', code: E_ROOM, text: 'room unknown' });
+          try { ws.close(1000, 'room unknown'); } catch { /* */ }
+          return;
+        }
+        if (got === 'full') {
           this.room.joined = !firstGuest;
           return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
         }

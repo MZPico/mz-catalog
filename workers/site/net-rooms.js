@@ -276,7 +276,8 @@ export class Lasting {
     });
   }
 
-  /** a join: false when the room is full (after the silent members are gone) */
+  /** a join: 'joined', 'full' (after the silent members are gone), or 'gone' when removing them
+   * emptied the room, which is then deleted (the joiner gets "room unknown", as from relay.py) */
   join(ws, a, now) {
     let full = false;
     this.event(now, () => {
@@ -292,7 +293,7 @@ export class Lasting {
       this.postMembers();
       this.idleReset(now);
     });
-    return !full;
+    return this.closed ? 'gone' : full ? 'full' : 'joined';
   }
 
   close(ws, now) {
