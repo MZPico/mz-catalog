@@ -35,11 +35,13 @@ export const IDLE_LINE = '{"op":"msg","to":127,"data":"80"}';   // the heartbeat
 export const PONG_LINE = '{"op":"pong"}';
 const WINDOW = 4;                           // relay messages unacknowledged per member (the card's MSG_QUEUE)
 const LOBBY_VERSION = 1;
+const DELAY_MAX = 8;                        // the match delay at most (SETUP)
 const AHEAD_MAX = 16;                       // an input at most this far past the member's highest frame
 const HISTORY = 256;
 const FLAGS_WAIT_MS = 2000;                 // the countdown waits at most this long for FLAGS to be acknowledged
 const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most this often
 const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
+const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
 const K_UP = 0x01, K_DOWN = 0x02, K_RIGHT = 0x04, K_LEFT = 0x08, K_SPACE = 0x10, K_BREAK = 0x80;
@@ -175,9 +177,12 @@ export class Lasting {
   idleReset(now) { this.room.idleFrom = now; this.room.warned = false; }
 
   // ---- an event: run it, then the timers, then write what changed and set the alarm ----
-  event(now, fn) {
+  event(now, fn, from = null) {
     if (this.closed) return;
     this.list = this.members();
+    if (!this.reloaded) this.afterReload(now);
+    this.silence(now, from);                     // first: a dead member must not count in what the event decides
+    if (this.closed) return;
     try { fn(); } catch (err) { console.error('lasting room:', err?.stack ?? String(err)); }
     if (this.closed) return;
     this.tick(now);
@@ -191,14 +196,16 @@ export class Lasting {
       if (this.dead.has(m.ws)) continue;
       const s = JSON.stringify(m.d);
       if (s !== m.saved) {
-        try { m.ws.serializeAttachment(m.d); } catch { /* closing */ }
-        m.saved = s;
+        try { m.ws.serializeAttachment(m.d); m.saved = s; } catch (err) { console.error('lasting room: attachment', String(err)); }
       }
     }
     const { idleFrom, lastInput, ...rest } = this.room;
     const s = JSON.stringify(rest);
     if (s !== this.savedRoom || Math.abs(idleFrom - this.savedIdle) >= IDLE_SAVE_MS) {
-      this.h.ctx.storage.put('room', this.room);
+      this.h.ctx.storage.put('room', this.room).catch((err) => {   // (the day's rows used up, ...): written again next time
+        console.error('lasting room: put', String(err));
+        this.savedRoom = null;
+      });
       this.savedRoom = s;
       this.savedIdle = idleFrom;
     }
@@ -241,7 +248,10 @@ export class Lasting {
     if (d == null) return;
     if (this.alarmAt == null || d < this.alarmAt) {
       this.alarmAt = d;
-      this.h.ctx.storage.setAlarm(d);
+      this.h.ctx.storage.setAlarm(d).catch((err) => {              // set again by the next event
+        console.error('lasting room: setAlarm', String(err));
+        if (this.alarmAt === d) this.alarmAt = null;
+      });
     }
   }
 
@@ -266,8 +276,11 @@ export class Lasting {
     });
   }
 
+  /** a join: false when the room is full (after the silent members are gone) */
   join(ws, a, now) {
+    let full = false;
     this.event(now, () => {
+      if (this.list.length >= SLOTS) { full = true; return; }
       const held = new Set(this.list.map((m) => m.d.slot));
       let slot = 0;
       while (held.has(slot)) slot++;
@@ -279,6 +292,7 @@ export class Lasting {
       this.postMembers();
       this.idleReset(now);
     });
+    return !full;
   }
 
   close(ws, now) {
@@ -287,14 +301,21 @@ export class Lasting {
     this.dead.add(ws);
   }
 
+  /** a socket leaves the room for good: its attachment says so before it closes, so that a peer that
+   * never answers the Close (a dead link stays in getWebSockets for minutes) is no member after a reload */
+  retire(ws) {
+    if (!this.dead.has(ws)) { try { ws.serializeAttachment({ kind: 'closed' }); } catch { /* already closed */ } }
+    this.dead.add(ws);
+    this.cache.delete(ws);
+  }
+
   /** a member leaves (its socket closed, or the relay closed it) */
   remove(m, now) {
     if (!this.list.includes(m)) return;
     const wasHost = m === this.host();
     const e = this.entryOf(m);
     if (e && !e.gone && !e.ended && PLAYING.has(this.room.state)) this.lose(e, now, 'closed');   // (one that sent END has finished)
-    this.dead.add(m.ws);
-    this.cache.delete(m.ws);
+    this.retire(m.ws);
     this.list = this.list.filter((x) => x !== m);
     if (!this.list.length) return this.delete();
     if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
@@ -305,6 +326,7 @@ export class Lasting {
   /** the relay ends a member's connection: `dropped` with its slot (-1: the room closes), then close */
   drop(m, slot, reason) {
     send(m.ws, reason ? { op: 'dropped', slot, reason } : { op: 'dropped', slot });
+    if (!this.dead.has(m.ws)) { try { m.ws.serializeAttachment({ kind: 'closed' }); } catch { /* */ } }
     try { m.ws.close(1000, reason ?? 'dropped'); } catch { /* */ }
   }
 
@@ -315,7 +337,7 @@ export class Lasting {
 
   /** idle: every member gets dropped -1 and the room goes */
   closeRoom() {
-    for (const m of this.list) { this.dead.add(m.ws); this.drop(m, -1, 'idle'); }
+    for (const m of this.list) { this.drop(m, -1, 'idle'); this.dead.add(m.ws); }
     this.list = [];
     this.delete();
   }
@@ -338,10 +360,14 @@ export class Lasting {
       else if (op === 'hash') this.onHash(m, msg, now);
       else if (op === 'ping') send(ws, { op: 'pong', t: msg.t });
       else if (op === 'ready') { /* the host starts with a key */ }
-      else if (op === 'leave') { this.dead.add(ws); try { ws.close(1000, 'leave'); } catch { /* */ } this.remove(m, now); }
+      else if (op === 'leave') {
+        try { ws.serializeAttachment({ kind: 'closed' }); } catch { /* */ }
+        try { ws.close(1000, 'leave'); } catch { /* */ }
+        this.remove(m, now);
+      }
       else if (op === 'create' || op === 'join') send(ws, { op: 'error', code: E_PARAM, text: 'already in a room' });
       else send(ws, { op: 'error', code: E_PARAM, text: 'unknown op' });
-    });
+    }, ws);
   }
 
   up(m, b, now) {
@@ -398,7 +424,14 @@ export class Lasting {
   }
 
   // ---- the window ----
-  queue(m, payload, tag = null) { m.d.outbox.push([toHex(payload), tag]); }
+  /** a relay message for the window. A member that does not acknowledge must not grow it without end:
+   * a queued FLAGS gives way to the next one (only the latest state matters), and the queue is capped */
+  queue(m, payload, tag = null) {
+    const hex = toHex(payload), box = m.d.outbox;
+    if (payload[0] === DN_FLAGS) m.d.outbox = box.filter(([h]) => !h.startsWith('04'));
+    m.d.outbox.push([hex, tag]);
+    if (m.d.outbox.length > OUTBOX_MAX) m.d.outbox.splice(0, m.d.outbox.length - OUTBOX_MAX);
+  }
 
   /** what the window allows: the queued messages first, then the rows that changed, then NOPs */
   flush(m, now) {
@@ -599,9 +632,13 @@ export class Lasting {
     if (!live.length) return;
     const upto = Math.max(...live.map((e) => this.hi(e)));
     const marker = 'ff'.repeat(r.bytes);
+    // after a reload the markers already sent are not known: from DELAY_MAX below the slowest live member,
+    // not from F, which could be far behind. A machine sends frame h only once it has run frame h - delay
+    // (the delay is 1..8), so it holds every frame below that already; the few sent twice are harmless
+    const resume = Math.min(...live.map((e) => this.hi(e))) - DELAY_MAX;
     for (const g of r.roster) {
       if (!g.gone) continue;
-      let n = this.markers.get(g.order) ?? g.F;
+      let n = this.markers.get(g.order) ?? Math.max(g.F, resume);
       const last = Math.min(upto, n + AHEAD_MAX - 1);      // the rest with the next inputs
       for (; n <= last; n++) this.sendInput(g.slot, n, marker);
       this.markers.set(g.order, n);
@@ -721,15 +758,28 @@ export class Lasting {
     }
   }
 
-  tick(now) {
-    const r = this.room, S = this.S;
-    for (const m of [...this.list]) {          // silence: lobby members only
-      if (!m.d.inMatch && now - this.lastSeen(m) >= S.silent) {
+  /** lobby members silent for RELAY_SILENT_S (no message, no IDLE) are removed; `except` just spoke */
+  silence(now, except = null) {
+    for (const m of [...this.list]) {
+      if (m.ws !== except && !m.d.inMatch && now - this.lastSeen(m) >= this.S.silent) {
         this.drop(m, m.d.slot);
         this.remove(m, now);
         if (this.closed) return;
       }
     }
+  }
+
+  /** the first event of this instance (a new room, or a reload after an eviction): what memory lost */
+  afterReload(now) {
+    this.reloaded = true;
+    // the idle time is written at most once a minute: the members' last keys (and joins) are newer
+    for (const m of this.list) this.room.idleFrom = Math.max(this.room.idleFrom, m.d.lastKey);
+  }
+
+  tick(now) {
+    const r = this.room, S = this.S;
+    this.silence(now);
+    if (this.closed) return;
     if (r.state === RUNNING || r.state === ENDING) this.goneCheck(now);
     if (this.closed) return;
     if (r.state === LOBBY) {

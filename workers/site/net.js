@@ -45,7 +45,6 @@ const ALARM_PUSH_MS = 60 * 1000;      // inputs push the idle alarm back at most
                                       // 100,000 a day), and inputs come about 17 a second per player
 const HISTORY = 256;
 const E_BUILD = 6, E_ROOM = 7, E_NOROOM = 8, E_PARAM = 10;
-const LASTING_SLOTS = 4;              // machines in a lasting room
 
 export function roomCode() {
   const a = new Uint8Array(4);
@@ -182,6 +181,12 @@ export class NetRoom {
     } else {
       try { msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return send(ws, { op: 'error', code: E_PARAM, text: 'bad json' }); }
     }
+    if (msg.op === 'test-evict' && this.env.RELAY_TEST_EVICT === '1') {
+      // Tests only (wrangler dev --var RELAY_TEST_EVICT:1): forget everything in memory, as an eviction
+      // does; the next event reloads the room from storage and the members from their attachments.
+      this.room = undefined; this.lasting = null; this.inputs.clear(); this.hashes.clear();
+      return send(ws, { op: 'test-evicted' });
+    }
     await this.load();
     const op = msg.op;
 
@@ -192,10 +197,13 @@ export class NetRoom {
           send(ws, { op: 'error', code: E_BUILD, text: 'build mismatch' });
           return this.tally(['net-problem', 'version mismatch']);
         }
-        if (this.lasting.members().length >= LASTING_SLOTS) return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
         const firstGuest = !this.room.joined;
-        this.room.joined = true;
-        this.lasting.join(ws, a, Date.now());
+        this.room.joined = true;                 // (written with the join)
+        // full is decided inside the room's event, after the silent members are removed
+        if (!this.lasting.join(ws, a, Date.now())) {
+          this.room.joined = !firstGuest;
+          return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
+        }
         if (firstGuest) this.tallyLater(['net-rooms', 'joined']);
         return;
       }
