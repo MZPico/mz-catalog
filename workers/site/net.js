@@ -31,6 +31,9 @@
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
+const ALARM_PUSH_MS = 60 * 1000;      // inputs push the idle alarm back at most once a minute: each setAlarm is a
+                                      // storage write (a billed row on SQLite-backed objects; the free tier has
+                                      // 100,000 a day), and inputs come about 17 a second per player
 const HISTORY = 256;
 const E_BUILD = 6, E_ROOM = 7, E_NOROOM = 8, E_PARAM = 10;
 
@@ -77,6 +80,7 @@ export class NetRoom {
   async save() {
     await this.ctx.storage.put('room', this.room);
     await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+    this.alarmPushed = Date.now();
   }
 
   sockets() { return this.ctx.getWebSockets(); }
@@ -240,7 +244,10 @@ export class NetRoom {
         f[a.slot] = data; this.inputs.set(frame, f);
         this.trim(this.inputs, frame);
         this.broadcast({ op: 'input', frame, slot: a.slot, data }, ws);
-        await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+        if (Date.now() - (this.alarmPushed ?? 0) > ALARM_PUSH_MS) {   // a match never runs into the alarm:
+          this.alarmPushed = Date.now();                               // it stays at least 9 minutes ahead
+          await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+        }
         return;
       }
       case 'hash': {
