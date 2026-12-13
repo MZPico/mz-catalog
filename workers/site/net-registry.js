@@ -132,29 +132,33 @@ export async function aliasCode(env, game, alias, now = Date.now()) {
   }
 }
 
-/** HELLO's chosen code for the room `code`: granted (true) when it is within the alphabet, no live room
- * has it, and no live alias holds it. A stale holder (11 minutes) or one whose room is gone is deleted
+/** HELLO's chosen code for the room `code`: 'granted' when it is within the alphabet, no live room
+ * has it, and no live alias holds it; 'live' when a live room or alias has it (a hit, for the failed-join
+ * limit); else 'refused'. A stale holder (11 minutes) or one whose room is gone is deleted
  * in the same batch as the claim; the unique index decides between two live claims. The room's row is
  * written with the alias (listed off until the room's own first write, which follows at once). */
 export async function claimAlias(env, room, want, platform, now) {
   const { game, code } = room;
-  if (!env.STATS || !ROOM_CODE.test(want) || want === code) return false;
+  if (!ROOM_CODE.test(want)) return 'refused';
+  if (want === code) return 'live';
+  if (!env.STATS) return 'refused';
   try {
-    if (await roomExists(env, game, want)) return false;
+    if (await roomExists(env, game, want)) return 'live';
     const holder = await env.STATS.prepare('SELECT code, updated FROM net_rooms WHERE game = ? AND alias = ?')
       .bind(game, want).first();
     const stmts = [];
     if (holder && holder.code !== code) {
-      if (holder.updated > now - STALE_MS && await roomExists(env, game, holder.code)) return false;
+      if (holder.updated > now - STALE_MS && await roomExists(env, game, holder.code)) return 'live';
       stmts.push(env.STATS.prepare('DELETE FROM net_rooms WHERE game = ? AND code = ? AND alias = ?').bind(game, holder.code, want));
     }
     stmts.push(env.STATS.prepare(UPSERT).bind(game, code, want, room.build, 'lobby', platform, platform, 0, 0,
       room.mode ?? 0, room.createdAt ?? now, now));
     await env.STATS.batch(stmts);
-    return true;
+    return 'granted';
   } catch (err) {
-    if (!unique(err)) console.error('net registry: claim', String(err));
-    return false;
+    if (unique(err)) return 'live';            // another claim won
+    console.error('net registry: claim', String(err));
+    return 'refused';
   }
 }
 
@@ -229,10 +233,10 @@ export function netOf(ip) {
 
 /** The count's cache key: the same for mzpico.com/net and the api.mzpico.com shim (one host, one fixed
  * salt: the shim has a STATS_SALT of its own), so an address has one count; staging has its own host */
-async function limitKey(env, net) {
-  const data = new TextEncoder().encode(`mz-catalog|net-join|${net}`);
+export async function limitKey(request, env) {
+  const data = new TextEncoder().encode(`mz-catalog|net-join|${clientNet(request, env)}`);
   const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return new Request(`https://${env.SITE_HOST ?? 'mzpico.com'}/net/limit/${hex.slice(0, 32)}`, { method: 'GET' });
+  return `https://${env.SITE_HOST ?? 'mzpico.com'}/net/limit/${hex.slice(0, 32)}`;
 }
 
 /** the address's failed joins within the window: their times. The window slides, as relay.py's */
@@ -246,24 +250,25 @@ async function recentFails(cache, key, S, now) {
  * alias too, so that a guesser cannot tell them from wrong ones. Asked before any lookup, so the
  * refusal is the same, as quick, for any code. A refused join is not counted: the block ends when the
  * window has moved on. Creates and LIST are no joins to a room and are never asked about. */
-export async function joinBlocked(request, env, S, now = Date.now()) {
+export async function joinBlocked(key, S, now = Date.now()) {
   const cache = globalThis.caches?.default;
   if (!cache) return false;
   try {
-    return (await recentFails(cache, await limitKey(env, clientNet(request, env)), S, now)).length >= S.joinFails;
+    return (await recentFails(cache, new Request(key), S, now)).length >= S.joinFails;
   } catch (err) {
     console.error('net join limit:', String(err));
     return false;
   }
 }
 
-/** a join to a code that is neither a live room nor a live alias: counted against the address, under a
- * hash of it, for the window. Not atomic: a soft limit */
-export async function countFailedJoin(request, env, S, now = Date.now()) {
+/** a join to a code that is neither a live room nor a live alias, or a chosen code that a live one has:
+ * counted against the address, under a hash of it (`key`, from limitKey), for the window. Not atomic: a
+ * soft limit */
+export async function countFailedJoin(key, S, now = Date.now()) {
   const cache = globalThis.caches?.default;
   if (!cache) return;
   try {
-    const key = await limitKey(env, clientNet(request, env));
+    key = new Request(key);
     const times = await recentFails(cache, key, S, now);
     times.push(now);
     await cache.put(key, new Response(JSON.stringify(times), {

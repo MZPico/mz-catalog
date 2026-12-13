@@ -48,7 +48,7 @@
 
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
-import { aliasCode, claimAlias, countFailedJoin, joinBlocked } from './net-registry.js';
+import { aliasCode, claimAlias, countFailedJoin, joinBlocked, limitKey } from './net-registry.js';
 import { clean as cleanText } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -199,13 +199,16 @@ export class NetRoom {
     const code = (url.searchParams.get('code') ?? '').toUpperCase();
     const bin = url.searchParams.get('bin') === '1';
     const list = !create && code === LIST_CODE;
+    // a creator's chosen code obeys the failed-join limit: netUpgrade says whether the address is past it
+    // (`lim`, set by it alone), and the hash of the address counts a claim that hits a live code
+    const lim = create ? { blocked: url.searchParams.get('lim') === '1', key: await limitKey(request, this.env) } : null;
     // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
     if (!create && !list && !(await this.alive())) return new Response('room unknown', { status: 404 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
-    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, platform: platformOf(request, url) });
+    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, lim, platform: platformOf(request, url) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -392,8 +395,11 @@ export class NetRoom {
       const room = { ...this.room, mode: b[3] & 1, createdAt: Date.now() };
       this.claiming = true;
       try {
-        if (await claimAlias(this.env, room, want, a.platform, Date.now())) alias = want;
+        // past the limit every claim is refused before any lookup: TAKEN tells nothing about the code
+        const got = a.lim?.blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
+        if (got === 'granted') alias = want;
         else taken = cleanText(want);
+        if (got === 'live' && a.lim?.key) await countFailedJoin(a.lim.key, relaySettings(this.env));   // a hit
       } finally { this.claiming = false; }
       // (the claim took a moment: the room must still be the creator's alone, and classic)
       const still = this.room && !this.lasting && !this.room.running && this.sockets().includes(ws)
@@ -488,8 +494,10 @@ export async function netUpgrade(request, env, ctx) {
   const room = (c) => env.NET_ROOM.get(env.NET_ROOM.idFromName(`${game}:${c}`));
   const target = new URL(request.url);
   const to = (c) => { target.searchParams.set('code', c); return room(c).fetch(new Request(target.toString(), request)); };
+  const S = relaySettings(env);
   if (create) {
     const now = Date.now();
+    target.searchParams.set('lim', (await joinBlocked(await limitKey(request, env), S)) ? '1' : '0');
     for (let i = 0; i < 8; i++) {
       code = roomCode();
       const r = await room(code).fetch('https://room/exists');
@@ -505,8 +513,8 @@ export async function netUpgrade(request, env, ctx) {
   if (code === LIST_CODE) return to(LIST_CODE);
   if (/[IO]/.test(code)) return refuse(E_ROOM, 'reserved code');
   // past the failed-join limit every join is refused before any lookup: the same answer for any code
-  const S = relaySettings(env);
-  if (await joinBlocked(request, env, S)) return refuse(E_ROOM, 'too many unknown codes');
+  const key = await limitKey(request, env);
+  if (await joinBlocked(key, S)) return refuse(E_ROOM, 'too many unknown codes');
   let res = await to(code);                  // the room with that code (404: none)
   if (res.status !== 404) return res;
   const real = await aliasCode(env, game, code);
@@ -515,7 +523,7 @@ export async function netUpgrade(request, env, ctx) {
     if (res.status !== 404) return res;
   }
   // neither a room nor a live alias: a failed join
-  await countFailedJoin(request, env, S);
+  await countFailedJoin(key, S);
   const tally = env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
   if (tally) { if (ctx?.waitUntil) ctx.waitUntil(tally); else await tally; }
   return refuse(E_ROOM, 'room unknown');
