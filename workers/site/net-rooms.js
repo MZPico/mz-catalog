@@ -41,6 +41,7 @@ const HISTORY = 256;
 const FLAGS_WAIT_MS = 2000;                 // the countdown waits at most this long for FLAGS to be acknowledged
 const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most this often
 const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
+const RTT_MAX_MS = 2000;                    // a longer round trip sample is ignored
 const DEFAULT_RTT_MS = 180;                 // a member without a round-trip sample: the default delay 3
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
@@ -399,8 +400,9 @@ export class Lasting {
     if (delta === 0 || delta > d.sent - d.acked) return;
     d.acked += delta;
     const nops = Object.keys(d.sentAt).map(Number).filter((n) => n < d.acked);   // (only NOPs are timed)
-    if (nops.length) {                         // the newest NOP acknowledged, even with a line after it
-      d.samples.push(now - d.sentAt[Math.max(...nops)]);
+    const t = nops.length ? now - d.sentAt[Math.max(...nops)] : null;   // the newest NOP acknowledged,
+    if (t != null && t <= RTT_MAX_MS) {        // even with a line after it; longer: a held acknowledgement
+      d.samples.push(t);
       if (d.samples.length > 4) d.samples.shift();
     }
     for (const n of nops) delete d.sentAt[n];
@@ -539,7 +541,8 @@ export class Lasting {
     r.total = p;
     r.delay = this.matchDelay(play);
     for (const m of play) {
-      Object.assign(m.d, { inMatch: true, setupSent: false, highest: -1, lastInputAt: 0, nonzero: false });
+      // (sentAt cleared: a NOP still on its way is no round trip after the match)
+      Object.assign(m.d, { inMatch: true, setupSent: false, highest: -1, lastInputAt: 0, nonzero: false, sentAt: {} });
       this.queue(m, this.module.setup(this), 'setup');
     }
     r.state = STARTING;
@@ -670,6 +673,7 @@ export class Lasting {
       m.d.rows = Array(ROWS).fill(null);
       m.d.keys = 0xFF;                           // a key held from the match is not a press
       m.d.nops = 4;                              // back in the lobby: the round trip sampled afresh
+      m.d.sentAt = {};
     } else if (m && how === 'stall') {         // closed, and out of the room
       m.d.inMatch = false;
       this.drop(m, m.d.slot);
@@ -723,6 +727,7 @@ export class Lasting {
         m.d.rows = Array(ROWS).fill(null);
         m.d.keys = 0xFF;                         // a key held from the match is not a press
         m.d.nops = 4;                            // back in the lobby: the round trip sampled afresh
+        m.d.sentAt = {};
       }
     }
     for (const m of this.list) m.d.sittingOut = false;
