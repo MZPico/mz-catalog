@@ -82,3 +82,27 @@ BEGIN
     VALUES (strftime('%Y-%m-%dT%H', 'now'), NEW.metric, NEW.key, NEW.value - OLD.value)
     ON CONFLICT (hour, metric, key) DO UPDATE SET value = value + excluded.value;
 END;
+
+-- The relay's registry of lasting rooms (net-registry.js; BomberNet's
+-- docs/rooms-design.md, "The registry"): what the list room and GET /net/rooms
+-- show, and the host-chosen codes (aliases). Nothing that identifies a person:
+-- no addresses, no names. A room upserts its row on events (at most a few a
+-- minute) and deletes it when it closes; rows not updated for 11 minutes are
+-- ignored, and the daily cron deletes them.
+CREATE TABLE IF NOT EXISTS net_rooms (
+  game     INTEGER NOT NULL,
+  code     TEXT    NOT NULL,
+  alias    TEXT,                -- the host-chosen code, or NULL
+  build    INTEGER NOT NULL,
+  state    TEXT    NOT NULL,    -- lobby | playing
+  host     TEXT    NOT NULL,    -- the host's machine (platform id)
+  machines TEXT    NOT NULL,    -- the platform ids, in join order, space-separated
+  players  INTEGER NOT NULL,
+  listed   INTEGER NOT NULL,
+  mode     INTEGER NOT NULL,    -- the game's mode (BomberNet: 0 co-op, 1 deathmatch)
+  created  INTEGER NOT NULL,    -- ms: the list's order
+  updated  INTEGER NOT NULL,    -- ms
+  PRIMARY KEY (game, code)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS net_rooms_alias ON net_rooms (game, alias);
+CREATE INDEX IF NOT EXISTS net_rooms_list ON net_rooms (game, build, listed, updated);

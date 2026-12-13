@@ -19,6 +19,7 @@
 // on the network alone.
 import { hit, metricsApi, reportNow, collectNow, countPlay, daily, weekly, isBot } from './metrics.js';
 import { netUpgrade } from './net.js';
+import { netRooms } from './net-registry.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -137,6 +138,10 @@ async function prune(env) {
     env.STATS.prepare('DELETE FROM play_log WHERE day < ?').bind(today),
     env.STATS.prepare('DELETE FROM throttle WHERE hour < ?').bind(hour),
   ]);
+  // The relay's registry: rows of rooms that died without closing (ignored after 11 minutes anyway).
+  // On its own, so that a database without the table yet keeps the rest of the clean-up.
+  await env.STATS.prepare('DELETE FROM net_rooms WHERE updated < ?').bind(Date.now() - 3600000).run()
+    .catch((err) => console.error('prune net_rooms:', String(err)));
 }
 
 async function rate(env, request, url) {
@@ -198,7 +203,8 @@ export { NetRoom } from './net.js';
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === '/net') return netUpgrade(request, env);   // multiplayer relay (Durable Object)
+    if (url.pathname === '/net') return netUpgrade(request, env, ctx);   // multiplayer relay (Durable Object)
+    if (url.pathname === '/net/rooms') return netRooms(request, env, ctx);   // the relay's open rooms (registry)
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     // Our own pages always send a User-Agent. Requests to /api/* without one are
     // scanners; answering here keeps them out of the database, the counters and the

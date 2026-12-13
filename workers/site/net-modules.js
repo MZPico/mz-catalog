@@ -15,6 +15,13 @@ export const MACHINES = {
   'atari-xl': 'ATARI XL', 'c64': 'C64', 'amiga': 'AMIGA', 'atari-st': 'ATARI ST', 'pc-dos': 'PC', 'browser': 'BROWSER',
 };
 
+// ... and its abbreviation in the list room (relay.py's MACHINES)
+export const MACHINE_SHORT = {
+  'mz-800': 'MZ800', 'mz-800-emulator': 'MZ800', 'zx-spectrum-48k': 'ZX48', 'element-zx-128k': 'ZX128',
+  'zx-spectrum-next': 'NEXT', 'amstrad-cpc': 'CPC', 'atari-xl': 'ATARI', 'c64': 'C64', 'amiga': 'AMIGA',
+  'atari-st': 'ST', 'pc-dos': 'PC', 'browser': 'WEB',
+};
+
 const CHAR = /[A-Z0-9 -]/;
 
 /** the characters every port draws; anything else becomes a space */

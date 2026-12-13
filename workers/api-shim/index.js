@@ -59,7 +59,7 @@ const json = (obj) =>
 export default {
   async fetch(req, env, ctx) {
     const origin = env?.CATALOG_ORIGIN ?? DEFAULT_ORIGIN;
-    if (new URL(req.url).pathname === '/net') return netUpgrade(req, env);   // multiplayer relay (see wrangler.jsonc)
+    if (new URL(req.url).pathname === '/net') return netUpgrade(req, env, ctx);   // multiplayer relay (see wrangler.jsonc)
     const url = new URL(req.url);
     const p = (url.searchParams.get('path') ?? '/').replace(/^\/+/, '').replace(/\/+$/, '');
     const country = req.cf?.country ?? 'XX';

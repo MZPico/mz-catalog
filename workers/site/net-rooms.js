@@ -4,9 +4,9 @@
 // address 127, the window of 4, LINE/KEYS/IDLE/FLAGS, the countdown and sitting
 // out, the slot dealing, the gone marker and its stall rule, ENDING, the idle
 // close. The game modules (net-modules.js) say what the lines say and what END
-// means. The list room, the aliases and the failed-join limit come with the
-// registry (step 4); until then a chosen code is refused (row 0 reads
-// `ANNA TAKEN - ROOM KQZT`) and reserved codes get error 7 (net.js).
+// means. The registry (net-registry.js): the room keeps its row in D1's
+// net_rooms up to date, for the list room (net-list.js) and the aliases; a
+// chosen code is claimed in net.js before the room becomes lasting.
 //
 // What survives hibernation (an evicted object loses its memory):
 //  - each member's socket attachment (serializeAttachment): its slot, join
@@ -27,8 +27,12 @@
 // appears; inputs never move it (each setAlarm is a row written). The IDLE
 // heartbeat is answered by the runtime (setWebSocketAutoResponse) without
 // waking the object; getWebSocketAutoResponseTimestamp gives its time.
+// The registry row is written by the events (net-registry.js says how often);
+// a change that waits for its turn is one more deadline for the alarm. What was
+// written last is kept in the members' attachments, so a reload writes nothing.
 
-import { moduleFor, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING, clean } from './net-modules.js';
+import { moduleFor, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING } from './net-modules.js';
+import { Registry, rowFields } from './net-registry.js';
 
 export const RELAY_ADDR = 127;              // the relay itself, as a msg's "to" and "from"
 export const IDLE_LINE = '{"op":"msg","to":127,"data":"80"}';   // the heartbeat, byte for byte
@@ -55,6 +59,7 @@ export function relaySettings(env) {
   const S = {
     gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
+    list: s('RELAY_LIST_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
   return S;
@@ -80,11 +85,12 @@ export function memberData(a, slot, order, now) {
   };
 }
 
-/** The room record of a lasting room, made from a classic one by its creator's HELLO. */
-export function lastingRoom(room, mode, taken, now) {
+/** The room record of a lasting room, made from a classic one by its creator's HELLO; `alias` is the
+ * chosen code granted, `taken` the one refused (net.js claims it first). */
+export function lastingRoom(room, mode, alias, taken, now) {
   return Object.assign(room, {
-    kind: 'lasting', slots: SLOTS, settings: '', running: false,
-    state: LOBBY, mode, alias: null, taken, listed: true, note: null, idleFrom: now, warned: false,
+    kind: 'lasting', slots: SLOTS, settings: '', running: false, createdAt: now,
+    state: LOBBY, mode, alias, taken, listed: true, note: null, idleFrom: now, warned: false,
     cdBegin: 0, cdDeadline: null, startBy: 0, seed: 0, roster: [], table: [0xFF, 0xFF, 0xFF, 0xFF], total: 0, delay: 3,
     seenFloor: now, lastInput: now, endBy: 0, startedAt: 0,
   });
@@ -104,6 +110,7 @@ export class Lasting {
     this.closed = false;
     this.list = [];
     this.r = host.room;                     // (kept after the room is deleted: the event in progress ends on it)
+    this.reg = new Registry(host.env, host.room.game, host.room.code);
     const { idleFrom, lastInput, ...rest } = host.room;
     this.savedRoom = JSON.stringify(rest);
     this.savedIdle = idleFrom;
@@ -189,6 +196,8 @@ export class Lasting {
     if (this.closed) return;
     this.tick(now);
     if (this.closed) return;
+    const reg = this.reg.sync(rowFields(this), now);
+    if (reg) for (const m of this.list) m.d.reg = reg;
     this.persist();
     this.arm(now);
   }
@@ -240,6 +249,7 @@ export class Lasting {
           : Math.max(now, Math.min(...act.map((e) => this.seen(e)))) + S.gone);
       }
     }
+    if (this.reg.pendingAt != null) ds.push(this.reg.pendingAt);   // a registry change waiting for its turn
     if (!ds.length) return null;
     return Math.max(Math.min(...ds), now + ALARM_MIN_MS);
   }
@@ -273,8 +283,6 @@ export class Lasting {
       this.postMembers();
       this.up(m, b, now);
       this.room.mode = b[3] & 1;
-      // a chosen code: the aliases come with the registry (step 4); until then it is refused
-      if (b.length >= 8 && b.subarray(4, 8).some((x) => x)) this.room.taken = clean(new TextDecoder('latin1').decode(b.subarray(4, 8)));
     });
   }
 
@@ -789,6 +797,7 @@ export class Lasting {
     this.reloaded = true;
     // the idle time is written at most once a minute: the members' last keys (and joins) are newer
     for (const m of this.list) this.room.idleFrom = Math.max(this.room.idleFrom, m.d.lastKey);
+    for (const m of this.list) this.reg.restore(m.d.reg);      // what the registry has: no write for a reload
   }
 
   tick(now) {

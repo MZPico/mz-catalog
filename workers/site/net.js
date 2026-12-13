@@ -23,8 +23,16 @@
 // rooms"): a room stays classic, exactly as below, until its creator, alone in it,
 // sends HELLO to address 127. From then on net-rooms.js runs it: the relay drives
 // the lobby, starts the matches, deals the slots and marks lost members gone.
-// Reserved codes (with I or O: LIST and the rest) are refused with error 7 until
-// the list room comes with the registry.
+//
+// The registry (net-registry.js, the net_rooms table in STATS): lasting rooms
+// keep their row there. A join's code is routed in netUpgrade, for mzpico.com/net
+// and the api.mzpico.com shim alike: a reserved code (with I or O) at once, LIST
+// to the list room (`<game>:LIST`, net-list.js) and any other to error 7; else
+// the room with that code (its object answers 404 when there is none); else the
+// room a live alias names (one D1 read). A code that is neither counts as a
+// failed join against the address (the Cache API): past RELAY_JOIN_FAILS in
+// RELAY_JOIN_WINDOW_S, unknown codes get error 7 "too many unknown codes".
+// A create's random code is neither a live room nor a live alias.
 //
 // Free-plan budget: incoming WebSocket messages count 20:1, outgoing are free;
 // a 4-player room at 17 inputs/s per member is ~3.5 requests/s.
@@ -36,7 +44,10 @@
 //   net-seats 1..4, net-platform <machine>     per game started, per seat
 //   net-ends, net-problem, net-spectators      how they ended, what went wrong
 
-import { Lasting, lastingRoom, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
+import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
+import { ListRoom, LIST_CODE } from './net-list.js';
+import { aliasCode, claimAlias, countFailedJoin } from './net-registry.js';
+import { clean as cleanText } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
@@ -80,14 +91,35 @@ export class NetRoom {
     this.inputs = new Map();            // frame -> { slot: hex }   (memory only)
     this.hashes = new Map();            // frame -> { slot: hash }
     this.lasting = null;                // a lasting room's state machine (net-rooms.js)
+    this.viewers = null;                // the list room (net-list.js), in the object `<game>:LIST`
     // A lasting room's heartbeat (IDLE) is answered by the runtime: a quiet lobby never wakes the object.
-    try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(IDLE_LINE, PONG_LINE)); } catch { /* */ }
+    // Not in the list room, where a viewer after GO gets nothing (load() clears it, should the name be unknown).
+    let name = null;
+    try { name = ctx.id?.name ?? null; } catch { /* */ }
+    if (!(typeof name === 'string' && name.endsWith(`:${LIST_CODE}`))) {
+      try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(IDLE_LINE, PONG_LINE)); } catch { /* */ }
+    }
   }
 
   async load() {
     if (this.room === undefined) this.room = (await this.ctx.storage.get('room')) ?? null;
     if (this.room?.kind === 'lasting' && !this.lasting) this.lasting = await new Lasting(this).init();
+    if (this.room?.kind === 'list' && !this.viewers) this.listRoom();
     return this.room;
+  }
+
+  listRoom() {
+    try { this.ctx.setWebSocketAutoResponse(); } catch { /* */ }
+    this.viewers = new ListRoom(this);
+  }
+
+  /** A room lives while it has sockets: one left behind by a deploy (which drops the sockets without
+   * reliably running the close handlers) is deleted when it is asked about */
+  async alive() {
+    if (!this.room || this.room.kind === 'list') return false;
+    if (this.sockets().length) return true;
+    await this.destroy();
+    return false;
   }
 
   /** a count that need not hold anything up */
@@ -152,22 +184,20 @@ export class NetRoom {
   async fetch(request) {
     const url = new URL(request.url);
     await this.load();
-    if (url.pathname === '/exists') return new Response(this.room ? '1' : '0');
+    if (url.pathname === '/exists') return new Response((await this.alive()) ? '1' : '0');
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
     const game = Number(url.searchParams.get('game') ?? 0);
     const create = url.searchParams.get('create') === '1';
     const code = (url.searchParams.get('code') ?? '').toUpperCase();
     const bin = url.searchParams.get('bin') === '1';
+    const list = !create && code === LIST_CODE;
+    // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
+    if (!create && !list && !(await this.alive())) return new Response('room unknown', { status: 404 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
-    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, platform: platformOf(request, url) });
-    if (!create && !this.room) {
-      send(server, { op: 'error', code: E_ROOM, text: 'room unknown' });
-      server.close(1000, 'room unknown');
-      await this.tally(['net-problem', 'unknown room code']);
-    }
+    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, platform: platformOf(request, url) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -184,11 +214,23 @@ export class NetRoom {
     if (msg.op === 'test-evict' && this.env.RELAY_TEST_EVICT === '1') {
       // Tests only (wrangler dev --var RELAY_TEST_EVICT:1): forget everything in memory, as an eviction
       // does; the next event reloads the room from storage and the members from their attachments.
-      this.room = undefined; this.lasting = null; this.inputs.clear(); this.hashes.clear();
+      this.room = undefined; this.lasting = null; this.viewers = null; this.inputs.clear(); this.hashes.clear();
       return send(ws, { op: 'test-evicted' });
     }
     await this.load();
     const op = msg.op;
+
+    if (a?.list || a?.kind === 'V') {        // the list room
+      if (a.kind === 'V') return this.viewers?.onMessage(ws, msg, Date.now());
+      if (a.slot !== -2) return;
+      if (op !== 'join') return send(ws, { op: 'error', code: E_NOROOM, text: 'send join first' });
+      if (!this.viewers) {                   // its first viewer: what this object is, written once
+        this.room = { kind: 'list', game: a.game };
+        await this.ctx.storage.put('room', this.room);
+        this.listRoom();
+      }
+      return this.viewers.join(ws, a, Number(msg.build ?? 0), Date.now());
+    }
 
     if (this.lasting) {                      // a lasting room: its members, and joins to it
       if (a?.kind === 'L') return this.lasting.onMessage(ws, msg, Date.now());
@@ -335,8 +377,22 @@ export class NetRoom {
       const x = s.deserializeAttachment();
       if (x && x.slot >= -1) return;           // a member or a spectator besides the creator
     }
+    let alias = null, taken = null;
+    if (b.length >= 8 && b.subarray(4, 8).some((x) => x)) {    // a chosen code: the alias, when it is free
+      const want = new TextDecoder('latin1').decode(b.subarray(4, 8));
+      const room = { ...this.room, mode: b[3] & 1, createdAt: Date.now() };
+      if (await claimAlias(this.env, room, want, a.platform, Date.now())) alias = want;
+      else taken = cleanText(want);
+      // (the claim took a moment: the room must still be the creator's alone, and classic)
+      const still = this.room && !this.lasting && !this.room.running && this.sockets().includes(ws)
+        && this.sockets().every((s) => { const x = s === ws ? null : s.deserializeAttachment(); return !x || !(x.slot >= -1); });
+      if (!still) {
+        if (alias) await this.env.STATS.prepare('DELETE FROM net_rooms WHERE game = ? AND code = ?').bind(this.room?.game ?? a.game, a.code).run().catch(() => {});
+        return;
+      }
+    }
     const now = Date.now();
-    this.room = lastingRoom(this.room, b[3] & 1, null, now);
+    this.room = lastingRoom(this.room, b[3] & 1, alias, taken, now);
     this.inputs.clear(); this.hashes.clear();
     this.lasting = await new Lasting(this).init();
     this.lasting.savedRoom = '';               // written with the conversion
@@ -361,6 +417,7 @@ export class NetRoom {
   async gone(ws, clean) {
     const a = ws.deserializeAttachment();
     await this.load();
+    if (this.viewers) return this.viewers.close(ws);   // (the list room's object stays, with its one row)
     if (this.lasting) {
       this.lasting.close(ws, Date.now());
       if (this.room && this.sockets().every((s) => s === ws || this.lasting?.dead.has(s))) await this.destroy();
@@ -375,6 +432,7 @@ export class NetRoom {
 
   async alarm() {
     await this.load();
+    if (this.viewers) return this.viewers.alarm(Date.now());
     if (this.lasting) return this.lasting.alarm(Date.now());
     if (this.room?.running) await this.endGame('timed out');
     this.broadcast({ op: 'dropped', slot: -1, reason: 'timeout' });
@@ -383,6 +441,11 @@ export class NetRoom {
   }
 
   async destroy() {
+    if (this.room?.kind === 'lasting') {     // its registry row goes with it (after any write still on its way)
+      const reg = this.lasting?.reg;
+      if (reg) reg.remove();
+      else if (this.env.STATS) await this.env.STATS.prepare('DELETE FROM net_rooms WHERE game = ? AND code = ?').bind(this.room.game, this.room.code).run().catch(() => {});
+    }
     this.room = null;
     this.lasting = null;
     this.inputs.clear(); this.hashes.clear();
@@ -400,8 +463,9 @@ function refuse(code, text) {
   return new Response(null, { status: 101, webSocket: client });
 }
 
-/** Front-Worker handler for /net: pick a free code on create, then hand the upgrade to the room. */
-export async function netUpgrade(request, env) {
+/** Front-Worker handler for /net (mzpico.com and the api.mzpico.com shim): pick a free code on create,
+ * route a join (a reserved code, the room, an alias, else a failed join), then hand the upgrade over. */
+export async function netUpgrade(request, env, ctx) {
   const url = new URL(request.url);
   if (!env.NET_ROOM) return new Response('relay not bound', { status: 503 });
   if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
@@ -409,24 +473,35 @@ export async function netUpgrade(request, env) {
   let code = (url.searchParams.get('code') ?? '').toUpperCase();
   const create = url.searchParams.get('create') === '1';
   if (!Number.isInteger(game) || game < 0 || game > 0xFFFF) return new Response('bad game', { status: 400 });
+  const room = (c) => env.NET_ROOM.get(env.NET_ROOM.idFromName(`${game}:${c}`));
+  const target = new URL(request.url);
+  const to = (c) => { target.searchParams.set('code', c); return room(c).fetch(new Request(target.toString(), request)); };
   if (create) {
+    const now = Date.now();
     for (let i = 0; i < 8; i++) {
       code = roomCode();
-      const id = env.NET_ROOM.idFromName(`${game}:${code}`);
-      const r = await env.NET_ROOM.get(id).fetch('https://room/exists');
-      if ((await r.text()) === '0') break;
+      const r = await room(code).fetch('https://room/exists');
+      if ((await r.text()) === '0' && !(await aliasCode(env, game, code, now))) break;   // no room, no live alias
       code = '';
     }
     if (!code) return new Response('no free room code', { status: 503 });
-  } else if (!/^[A-Z]{4}$/.test(code)) {
-    return new Response('bad code', { status: 400 });
-  } else if (/[IO]/.test(code)) {
-    // A reserved code (LIST and any other with I or O): never a room. The list room comes
-    // with the registry; until then error 7, as for an unknown code, without a Durable Object.
-    return refuse(E_ROOM, code === 'LIST' ? 'no list room yet' : 'reserved code');
+    return to(code);
   }
-  const id = env.NET_ROOM.idFromName(`${game}:${code}`);
-  const target = new URL(request.url);
-  target.searchParams.set('code', code);
-  return env.NET_ROOM.get(id).fetch(new Request(target.toString(), request));
+  if (!/^[A-Z]{4}$/.test(code)) return new Response('bad code', { status: 400 });
+  // A reserved code (with I or O) is never a room: LIST is the list room, any other gets error 7.
+  // Neither counts as a failed join.
+  if (code === LIST_CODE) return to(LIST_CODE);
+  if (/[IO]/.test(code)) return refuse(E_ROOM, 'reserved code');
+  let res = await to(code);                  // the room with that code (404: none)
+  if (res.status !== 404) return res;
+  const real = await aliasCode(env, game, code);
+  if (real) {                                // the room the alias names; its code goes in the URL, so `room` carries it
+    res = await to(real);
+    if (res.status !== 404) return res;
+  }
+  // neither a room nor a live alias: a failed join, unless the address is past the limit
+  if (!(await countFailedJoin(request, env, relaySettings(env)))) return refuse(E_ROOM, 'too many unknown codes');
+  const tally = env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
+  if (tally) { if (ctx?.waitUntil) ctx.waitUntil(tally); else await tally; }
+  return refuse(E_ROOM, 'room unknown');
 }
