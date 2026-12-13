@@ -117,9 +117,15 @@ export class NetRoom {
    * reliably running the close handlers) is deleted when it is asked about */
   async alive() {
     if (!this.room || this.room.kind === 'list') return false;
-    if (this.sockets().length) return true;
-    await this.destroy();
-    return false;
+    if (!this.sockets().length) {
+      await this.destroy();
+      return false;
+    }
+    // a lasting room removes its silent lobby members first (a dead link stays among the sockets for
+    // minutes, and a quiet lobby wakes only for its idle warning): one all silent is deleted, and its
+    // code and alias are free, as relay.py's are after RELAY_SILENT_S
+    if (this.lasting) this.lasting.event(Date.now(), () => {});
+    return !!this.room;
   }
 
   /** a count that need not hold anything up */
@@ -377,12 +383,16 @@ export class NetRoom {
       const x = s.deserializeAttachment();
       if (x && x.slot >= -1) return;           // a member or a spectator besides the creator
     }
+    if (this.claiming) return;                 // (a second HELLO while the first one's claim runs)
     let alias = null, taken = null;
     if (b.length >= 8 && b.subarray(4, 8).some((x) => x)) {    // a chosen code: the alias, when it is free
       const want = new TextDecoder('latin1').decode(b.subarray(4, 8));
       const room = { ...this.room, mode: b[3] & 1, createdAt: Date.now() };
-      if (await claimAlias(this.env, room, want, a.platform, Date.now())) alias = want;
-      else taken = cleanText(want);
+      this.claiming = true;
+      try {
+        if (await claimAlias(this.env, room, want, a.platform, Date.now())) alias = want;
+        else taken = cleanText(want);
+      } finally { this.claiming = false; }
       // (the claim took a moment: the room must still be the creator's alone, and classic)
       const still = this.room && !this.lasting && !this.room.running && this.sockets().includes(ws)
         && this.sockets().every((s) => { const x = s === ws ? null : s.deserializeAttachment(); return !x || !(x.slot >= -1); });

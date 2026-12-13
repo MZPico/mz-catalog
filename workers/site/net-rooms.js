@@ -196,8 +196,9 @@ export class Lasting {
     if (this.closed) return;
     this.tick(now);
     if (this.closed) return;
-    const reg = this.reg.sync(rowFields(this), now);
-    if (reg) for (const m of this.list) m.d.reg = reg;
+    this.reg.sync(rowFields(this), now);
+    const reg = this.reg.confirmed;            // (a write that failed is not kept: a reload tries it again)
+    if (reg) for (const m of this.list) if (m.d.reg?.[1] !== reg[1]) m.d.reg = reg;
     this.persist();
     this.arm(now);
   }

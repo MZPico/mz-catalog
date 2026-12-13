@@ -48,6 +48,7 @@ export class Registry {
     this.tokenAt = 0;
     this.pendingAt = null;                  // a change waits for a token: written at this time at the latest
     this.aliasLost = false;                 // the alias's row was taken over (a claim that thought this room dead)
+    this.confirmed = null;                  // [sig, at] of the last write that succeeded: kept in the attachments
     this.gone = false;
     this.chain = Promise.resolve();
   }
@@ -55,16 +56,15 @@ export class Registry {
   /** after a reload: what the members' attachments say was written last */
   restore(reg) { if (Array.isArray(reg) && reg[1] > this.at) [this.sig, this.at] = reg; }
 
-  /** the row's fields changed, or it is 5 minutes old: written now, or when a token is free.
-   * Returns [sig, at] when it writes (kept in the members' attachments), else null */
+  /** the row's fields changed, or it is 5 minutes old: written now, or when a token is free */
   sync(f, now) {
-    if (!this.db || this.gone) return null;
+    if (!this.db || this.gone) return;
     if (this.aliasLost) f = { ...f, alias: null };
     const sig = JSON.stringify(f);
-    if (sig === this.sig && now - this.at < REFRESH_MS) { this.pendingAt = null; return null; }
+    if (sig === this.sig && now - this.at < REFRESH_MS) { this.pendingAt = null; return; }
     this.tokens = Math.min(BURST, this.tokens + (now - this.tokenAt) / REFILL_MS);
     this.tokenAt = now;
-    if (this.tokens < 1) { this.pendingAt = now + Math.ceil((1 - this.tokens) * REFILL_MS); return null; }
+    if (this.tokens < 1) { this.pendingAt = now + Math.ceil((1 - this.tokens) * REFILL_MS); return; }
     this.tokens -= 1;
     this.pendingAt = null;
     this.sig = sig;
@@ -78,8 +78,8 @@ export class Registry {
           await this.upsert({ ...f, alias: null }, now);
         } else throw err;
       }
+      this.confirmed = [sig, now];
     }, () => { if (this.sig === sig) this.sig = null; });
-    return [sig, now];
   }
 
   upsert(f, now) {
@@ -227,10 +227,12 @@ export function netOf(ip) {
   return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
 }
 
-async function limitKey(request, env, net) {
-  const data = new TextEncoder().encode(`${env.STATS_SALT ?? 'unsalted'}|net-join|${net}`);
+/** The count's cache key: the same for mzpico.com/net and the api.mzpico.com shim (one host, one fixed
+ * salt: the shim has a STATS_SALT of its own), so an address has one count; staging has its own host */
+async function limitKey(env, net) {
+  const data = new TextEncoder().encode(`mz-catalog|net-join|${net}`);
   const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return new Request(new URL(`/net/limit/${hex.slice(0, 32)}`, request.url), { method: 'GET' });
+  return new Request(`https://${env.SITE_HOST ?? 'mzpico.com'}/net/limit/${hex.slice(0, 32)}`, { method: 'GET' });
 }
 
 /** A join to an unknown code: false when the address is past the limit (refused without counting),
@@ -240,7 +242,7 @@ export async function countFailedJoin(request, env, S, now = Date.now()) {
   const cache = globalThis.caches?.default;
   if (!cache) return true;
   try {
-    const key = await limitKey(request, env, clientNet(request, env));
+    const key = await limitKey(env, clientNet(request, env));
     const hit = await cache.match(key);
     let times = hit ? await hit.json().catch(() => []) : [];
     times = (Array.isArray(times) ? times : []).filter((t) => t > now - S.joinWindow);

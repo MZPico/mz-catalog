@@ -105,11 +105,13 @@ export class ListRoom {
         const b = fromHex(data);
         if (b && b.length) {
           if (b[0] === UP_IDLE) send(ws, { op: 'pong' });
-          else if (b[0] === UP_HELLO && b.length >= 3 && !d.hello) {
+          else if (b[0] === UP_HELLO && b.length >= 3 && !d.hello && !v.loading) {
+            v.loading = true;                    // (its first lines wait for the list: not an empty one first)
+            await this.fetch([d.build], now, HELLO_FRESH_MS);
+            v.loading = false;
             d.hello = true;
             d.version = Math.min(b[1], LOBBY_VERSION);
             d.local = Math.min(Math.max(b[2], 1), 3);
-            await this.fetch([d.build], now, HELLO_FRESH_MS);
             this.read(v, now);
           } else if (b[0] === UP_KEYS && b.length >= 3) this.onKeys(v, b[1], b[2], now);
         }
