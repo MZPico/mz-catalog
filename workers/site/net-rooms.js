@@ -41,7 +41,7 @@ const HISTORY = 256;
 const FLAGS_WAIT_MS = 2000;                 // the countdown waits at most this long for FLAGS to be acknowledged
 const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most this often
 const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
-const RTT_MAX_MS = 2000;                    // a longer round trip sample is ignored
+const RTT_MAX_MS = 2000;                    // a longer round trip sample counts as this
 const DEFAULT_RTT_MS = 180;                 // a member without a round-trip sample: the default delay 3
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
@@ -400,9 +400,8 @@ export class Lasting {
     if (delta === 0 || delta > d.sent - d.acked) return;
     d.acked += delta;
     const nops = Object.keys(d.sentAt).map(Number).filter((n) => n < d.acked);   // (only NOPs are timed)
-    const t = nops.length ? now - d.sentAt[Math.max(...nops)] : null;   // the newest NOP acknowledged,
-    if (t != null && t <= RTT_MAX_MS) {        // even with a line after it; longer: a held acknowledgement
-      d.samples.push(t);
+    if (nops.length) {                         // the newest NOP acknowledged, even with a line after it
+      d.samples.push(Math.min(now - d.sentAt[Math.max(...nops)], RTT_MAX_MS));   // (a very slow link: delay 8)
       if (d.samples.length > 4) d.samples.shift();
     }
     for (const n of nops) delete d.sentAt[n];
