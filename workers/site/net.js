@@ -395,11 +395,16 @@ export class NetRoom {
       const room = { ...this.room, mode: b[3] & 1, createdAt: Date.now() };
       this.claiming = true;
       try {
-        // past the limit every claim is refused before any lookup: TAKEN tells nothing about the code
-        const got = a.lim?.blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
+        // past the limit every claim is refused before any lookup: TAKEN tells nothing about the code.
+        // Blocked: as netUpgrade found it for joins, or by this address's claim hits. Those are counted in
+        // this object's Cache API, of its own data centre, not the front Worker's: the rooms one creator
+        // makes are placed near it, so its claims share a count (a soft limit, as the joins')
+        const S = relaySettings(this.env);
+        const blocked = a.lim?.blocked || (a.lim?.key && await joinBlocked(a.lim.key, S));
+        const got = blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
         if (got === 'granted') alias = want;
         else taken = cleanText(want);
-        if (got === 'live' && a.lim?.key) await countFailedJoin(a.lim.key, relaySettings(this.env));   // a hit
+        if (got === 'live' && a.lim?.key) await countFailedJoin(a.lim.key, S);   // a hit
       } finally { this.claiming = false; }
       // (the claim took a moment: the room must still be the creator's alone, and classic)
       const still = this.room && !this.lasting && !this.room.running && this.sockets().includes(ws)
