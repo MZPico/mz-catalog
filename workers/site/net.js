@@ -115,6 +115,23 @@ export class NetRoom {
     this.viewers = new ListRoom(this);
   }
 
+  /** The claims limiter (the object named 'claims', one for all): an address's claims that hit a live
+   * code, in a sliding window, as the failed joins. In memory only: no storage row, no alarm; an
+   * eviction after a quiet spell forgets them (a soft limit). Keys are hashes, never addresses. */
+  async claimLimit(request) {
+    const { key, hit } = await request.json();
+    const S = relaySettings(this.env), now = Date.now();
+    this.claims ??= new Map();
+    const t = (this.claims.get(key) ?? []).filter((x) => x > now - S.joinWindow);
+    const blocked = t.length >= S.joinFails;
+    if (hit && !blocked) t.push(now);
+    if (t.length) this.claims.set(key, t); else this.claims.delete(key);
+    if (this.claims.size > 5000) {
+      for (const [k, v] of this.claims) if (!v.some((x) => x > now - S.joinWindow)) this.claims.delete(k);
+    }
+    return Response.json({ blocked });
+  }
+
   /** A room lives while it has sockets: one left behind by a deploy (which drops the sockets without
    * reliably running the close handlers) is deleted when it is asked about */
   async alive() {
@@ -191,6 +208,7 @@ export class NetRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === '/claim-limit') return this.claimLimit(request);
     await this.load();
     if (url.pathname === '/exists') return new Response((await this.alive()) ? '1' : '0');
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
@@ -396,15 +414,13 @@ export class NetRoom {
       this.claiming = true;
       try {
         // past the limit every claim is refused before any lookup: TAKEN tells nothing about the code.
-        // Blocked: as netUpgrade found it for joins, or by this address's claim hits. Those are counted in
-        // this object's Cache API, of its own data centre, not the front Worker's: the rooms one creator
-        // makes are placed near it, so its claims share a count (a soft limit, as the joins')
-        const S = relaySettings(this.env);
-        const blocked = a.lim?.blocked || (a.lim?.key && await joinBlocked(a.lim.key, S));
+        // Blocked: as netUpgrade found it for joins, or by this address's claim hits, which the claims
+        // limiter counts (a room object has no use of the front Worker's Cache API)
+        const blocked = a.lim?.blocked || (a.lim?.key && await claimLimit(this.env, a.lim.key, false));
         const got = blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
         if (got === 'granted') alias = want;
         else taken = cleanText(want);
-        if (got === 'live' && a.lim?.key) await countFailedJoin(a.lim.key, S);   // a hit
+        if (got === 'live' && a.lim?.key) await claimLimit(this.env, a.lim.key, true);   // a hit
       } finally { this.claiming = false; }
       // (the claim took a moment: the room must still be the creator's alone, and classic)
       const still = this.room && !this.lasting && !this.room.running && this.sockets().includes(ws)
@@ -474,6 +490,19 @@ export class NetRoom {
     this.inputs.clear(); this.hashes.clear();
     await this.ctx.storage.deleteAll();
     await this.ctx.storage.deleteAlarm();
+  }
+}
+
+/** Ask the claims limiter whether this address's claims are blocked; `hit`: count one that hit a live
+ * code. A limiter that cannot be reached blocks nothing. */
+async function claimLimit(env, key, hit) {
+  try {
+    const r = await env.NET_ROOM.get(env.NET_ROOM.idFromName('claims')).fetch('https://room/claim-limit',
+      { method: 'POST', body: JSON.stringify({ key, hit }) });
+    return !!(await r.json()).blocked;
+  } catch (err) {
+    console.error('net claim limit:', String(err));
+    return false;
   }
 }
 
