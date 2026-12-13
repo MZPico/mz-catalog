@@ -16,8 +16,9 @@
 //    reads one row per random code (is it a live alias?);
 //  - the list room reads the listed rooms of its viewers' builds every
 //    RELAY_LIST_S while it has viewers; GET /net/rooms is cached for 10 s;
-//  - the failed-join count lives in the Cache API (per data centre, no D1, no
-//    Durable Object): a soft limit.
+//  - the failed-join count (failed joins and chosen-code claims) lives in the
+//    memory of one Durable Object, the limiter (net.js): no D1, no storage row,
+//    one request per join or claim; a soft limit.
 
 import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, clean } from './net-modules.js';
 
@@ -231,48 +232,9 @@ export function netOf(ip) {
   return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
 }
 
-/** The count's cache key: the same for mzpico.com/net and the api.mzpico.com shim (one host, one fixed
- * salt: the shim has a STATS_SALT of its own), so an address has one count; staging has its own host */
+/** The limit's key for a request's address: a hash (a fixed salt, kept in memory for the window only),
+ * the same for mzpico.com/net and the api.mzpico.com shim */
 export async function limitKey(request, env) {
   const data = new TextEncoder().encode(`mz-catalog|net-join|${clientNet(request, env)}`);
-  const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `https://${env.SITE_HOST ?? 'mzpico.com'}/net/limit/${hex.slice(0, 32)}`;
-}
-
-/** the address's failed joins within the window: their times. The window slides, as relay.py's */
-async function recentFails(cache, key, S, now) {
-  const hit = await cache.match(key);
-  const times = hit ? await hit.json().catch(() => []) : [];
-  return (Array.isArray(times) ? times : []).filter((t) => t > now - S.joinWindow);
-}
-
-/** The owner's decision: an address past the limit is refused every join, a correct code or a live
- * alias too, so that a guesser cannot tell them from wrong ones. Asked before any lookup, so the
- * refusal is the same, as quick, for any code. A refused join is not counted: the block ends when the
- * window has moved on. Creates and LIST are no joins to a room and are never asked about. */
-export async function joinBlocked(key, S, now = Date.now()) {
-  const cache = globalThis.caches?.default;
-  if (!cache) return false;
-  try {
-    return (await recentFails(cache, new Request(key), S, now)).length >= S.joinFails;
-  } catch (err) {
-    console.error('net join limit:', String(err));
-    return false;
-  }
-}
-
-/** a join to a code that is neither a live room nor a live alias, or a chosen code that a live one has:
- * counted against the address, under a hash of it (`key`, from limitKey), for the window. Not atomic: a
- * soft limit */
-export async function countFailedJoin(key, S, now = Date.now()) {
-  const cache = globalThis.caches?.default;
-  if (!cache) return;
-  try {
-    key = new Request(key);
-    const times = await recentFails(cache, key, S, now);
-    times.push(now);
-    await cache.put(key, new Response(JSON.stringify(times), {
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${Math.ceil(S.joinWindow / 1000)}` },
-    }));
-  } catch (err) { console.error('net join limit:', String(err)); }
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
 }

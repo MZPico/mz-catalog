@@ -30,10 +30,12 @@
 // to the list room (`<game>:LIST`, net-list.js) and any other to error 7; else
 // the room with that code (its object answers 404 when there is none); else the
 // room a live alias names (one D1 read). A code that is neither counts as a
-// failed join against the address (the Cache API): past RELAY_JOIN_FAILS in
-// RELAY_JOIN_WINDOW_S, every join from it (good codes too, the owner's decision)
-// gets error 7 "too many unknown codes" before any lookup, until the window has
-// moved on. Creates and LIST stay allowed.
+// failed join against the address, as does every claim of a chosen code (which
+// answers whether a code is live), in the limiter object's memory: past
+// RELAY_JOIN_FAILS in RELAY_JOIN_WINDOW_S, every join from it (good codes too,
+// the owner's decision) gets error 7 "too many unknown codes" and every chosen
+// code TAKEN, before any lookup, until the window has moved on. Creates and
+// LIST stay allowed.
 // A create's random code is neither a live room nor a live alias.
 //
 // Free-plan budget: incoming WebSocket messages count 20:1, outgoing are free;
@@ -48,7 +50,7 @@
 
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
-import { aliasCode, claimAlias, countFailedJoin, joinBlocked, limitKey } from './net-registry.js';
+import { aliasCode, claimAlias, limitKey, ROOM_CODE } from './net-registry.js';
 import { clean as cleanText } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -57,6 +59,7 @@ const ALARM_PUSH_MS = 60 * 1000;      // inputs push the idle alarm back at most
                                       // storage write (a billed row on SQLite-backed objects; the free tier has
                                       // 100,000 a day), and inputs come about 17 a second per player
 const HISTORY = 256;
+const LIMIT_KEYS = 20000;              // addresses the limiter keeps at most
 const E_BUILD = 6, E_ROOM = 7, E_NOROOM = 8, E_PARAM = 10;
 
 export function roomCode() {
@@ -115,19 +118,24 @@ export class NetRoom {
     this.viewers = new ListRoom(this);
   }
 
-  /** The claims limiter (the object named 'claims', one for all): an address's claims that hit a live
-   * code, in a sliding window, as the failed joins. In memory only: no storage row, no alarm; an
-   * eviction after a quiet spell forgets them (a soft limit). Keys are hashes, never addresses. */
-  async claimLimit(request) {
-    const { key, hit } = await request.json();
+  /** The limiter (the object named 'limits', one for all): each address's attempts that count towards
+   * the failed-join limit (failed joins, and claims of a chosen code), in a sliding window. In memory
+   * only: no storage row, no alarm; an eviction after a quiet spell forgets them (a soft limit; whoever
+   * attempts often enough to reach the limit keeps it awake). Keys are hashes, never addresses.
+   * op 'check': past the limit?  'fail': count one.  'attempt': past the limit, else count one, in the
+   * same turn (parallel claims cannot all pass a check before any is counted). */
+  async limit(request) {
+    const { key, op } = await request.json();
     const S = relaySettings(this.env), now = Date.now();
-    this.claims ??= new Map();
-    const t = (this.claims.get(key) ?? []).filter((x) => x > now - S.joinWindow);
+    this.limits ??= new Map();
+    const t = (this.limits.get(key) ?? []).filter((x) => x > now - S.joinWindow);
     const blocked = t.length >= S.joinFails;
-    if (hit && !blocked) t.push(now);
-    if (t.length) this.claims.set(key, t); else this.claims.delete(key);
-    if (this.claims.size > 5000) {
-      for (const [k, v] of this.claims) if (!v.some((x) => x > now - S.joinWindow)) this.claims.delete(k);
+    if (op === 'fail' || (op === 'attempt' && !blocked)) t.push(now);
+    this.limits.delete(key);                   // (re-inserted last: the map runs oldest first)
+    if (t.length) this.limits.set(key, t.slice(-S.joinFails));
+    for (const k of this.limits.keys()) {      // a hard cap: the oldest go first
+      if (this.limits.size <= LIMIT_KEYS) break;
+      this.limits.delete(k);
     }
     return Response.json({ blocked });
   }
@@ -208,7 +216,7 @@ export class NetRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === '/claim-limit') return this.claimLimit(request);
+    if (url.pathname === '/limit') return this.limit(request);
     await this.load();
     if (url.pathname === '/exists') return new Response((await this.alive()) ? '1' : '0');
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
@@ -217,9 +225,8 @@ export class NetRoom {
     const code = (url.searchParams.get('code') ?? '').toUpperCase();
     const bin = url.searchParams.get('bin') === '1';
     const list = !create && code === LIST_CODE;
-    // a creator's chosen code obeys the failed-join limit: netUpgrade says whether the address is past it
-    // (`lim`, set by it alone), and the hash of the address counts a claim that hits a live code
-    const lim = create ? { blocked: url.searchParams.get('lim') === '1', key: await limitKey(request, this.env) } : null;
+    // a creator's chosen code obeys the failed-join limit: the hash of its address, for the limiter
+    const lim = create ? await limitKey(request, this.env) : null;
     // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
     if (!create && !list && !(await this.alive())) return new Response('room unknown', { status: 404 });
     const pair = new WebSocketPair();
@@ -413,14 +420,16 @@ export class NetRoom {
       const room = { ...this.room, mode: b[3] & 1, createdAt: Date.now() };
       this.claiming = true;
       try {
-        // past the limit every claim is refused before any lookup: TAKEN tells nothing about the code.
-        // Blocked: as netUpgrade found it for joins, or by this address's claim hits, which the claims
-        // limiter counts (a room object has no use of the front Worker's Cache API)
-        const blocked = a.lim?.blocked || (a.lim?.key && await claimLimit(this.env, a.lim.key, false));
-        const got = blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
+        // a claim answers whether the code is live (granted or TAKEN), so every claim of a code within
+        // the alphabet is an attempt for the failed-join limit, counted before the lookup; past the limit
+        // it is refused before any lookup, and TAKEN tells nothing about the code
+        let got = 'refused';
+        if (ROOM_CODE.test(want)) {
+          const blocked = await limit(this.env, a.lim, 'attempt');
+          got = blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
+        }
         if (got === 'granted') alias = want;
         else taken = cleanText(want);
-        if (got === 'live' && a.lim?.key) await claimLimit(this.env, a.lim.key, true);   // a hit
       } finally { this.claiming = false; }
       // (the claim took a moment: the room must still be the creator's alone, and classic)
       const still = this.room && !this.lasting && !this.room.running && this.sockets().includes(ws)
@@ -493,15 +502,16 @@ export class NetRoom {
   }
 }
 
-/** Ask the claims limiter whether this address's claims are blocked; `hit`: count one that hit a live
- * code. A limiter that cannot be reached blocks nothing. */
-async function claimLimit(env, key, hit) {
+/** Ask the limiter (op 'check', 'fail' or 'attempt'; see NetRoom.limit): true when the address is
+ * past the failed-join limit. A limiter that cannot be reached blocks nothing. */
+async function limit(env, key, op) {
+  if (!key) return false;
   try {
-    const r = await env.NET_ROOM.get(env.NET_ROOM.idFromName('claims')).fetch('https://room/claim-limit',
-      { method: 'POST', body: JSON.stringify({ key, hit }) });
+    const r = await env.NET_ROOM.get(env.NET_ROOM.idFromName('limits')).fetch('https://room/limit',
+      { method: 'POST', body: JSON.stringify({ key, op }) });
     return !!(await r.json()).blocked;
   } catch (err) {
-    console.error('net claim limit:', String(err));
+    console.error('net limit:', String(err));
     return false;
   }
 }
@@ -528,10 +538,8 @@ export async function netUpgrade(request, env, ctx) {
   const room = (c) => env.NET_ROOM.get(env.NET_ROOM.idFromName(`${game}:${c}`));
   const target = new URL(request.url);
   const to = (c) => { target.searchParams.set('code', c); return room(c).fetch(new Request(target.toString(), request)); };
-  const S = relaySettings(env);
   if (create) {
     const now = Date.now();
-    target.searchParams.set('lim', (await joinBlocked(await limitKey(request, env), S)) ? '1' : '0');
     for (let i = 0; i < 8; i++) {
       code = roomCode();
       const r = await room(code).fetch('https://room/exists');
@@ -548,7 +556,7 @@ export async function netUpgrade(request, env, ctx) {
   if (/[IO]/.test(code)) return refuse(E_ROOM, 'reserved code');
   // past the failed-join limit every join is refused before any lookup: the same answer for any code
   const key = await limitKey(request, env);
-  if (await joinBlocked(key, S)) return refuse(E_ROOM, 'too many unknown codes');
+  if (await limit(env, key, 'check')) return refuse(E_ROOM, 'too many unknown codes');
   let res = await to(code);                  // the room with that code (404: none)
   if (res.status !== 404) return res;
   const real = await aliasCode(env, game, code);
@@ -557,7 +565,7 @@ export async function netUpgrade(request, env, ctx) {
     if (res.status !== 404) return res;
   }
   // neither a room nor a live alias: a failed join
-  await countFailedJoin(key, S);
+  await limit(env, key, 'fail');
   const tally = env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
   if (tally) { if (ctx?.waitUntil) ctx.waitUntil(tally); else await tally; }
   return refuse(E_ROOM, 'room unknown');
