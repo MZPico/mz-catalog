@@ -31,7 +31,9 @@
 // the room with that code (its object answers 404 when there is none); else the
 // room a live alias names (one D1 read). A code that is neither counts as a
 // failed join against the address (the Cache API): past RELAY_JOIN_FAILS in
-// RELAY_JOIN_WINDOW_S, unknown codes get error 7 "too many unknown codes".
+// RELAY_JOIN_WINDOW_S, every join from it (good codes too, the owner's decision)
+// gets error 7 "too many unknown codes" before any lookup, until the window has
+// moved on. Creates and LIST stay allowed.
 // A create's random code is neither a live room nor a live alias.
 //
 // Free-plan budget: incoming WebSocket messages count 20:1, outgoing are free;
@@ -46,7 +48,7 @@
 
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
-import { aliasCode, claimAlias, countFailedJoin } from './net-registry.js';
+import { aliasCode, claimAlias, countFailedJoin, joinBlocked } from './net-registry.js';
 import { clean as cleanText } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -502,6 +504,9 @@ export async function netUpgrade(request, env, ctx) {
   // Neither counts as a failed join.
   if (code === LIST_CODE) return to(LIST_CODE);
   if (/[IO]/.test(code)) return refuse(E_ROOM, 'reserved code');
+  // past the failed-join limit every join is refused before any lookup: the same answer for any code
+  const S = relaySettings(env);
+  if (await joinBlocked(request, env, S)) return refuse(E_ROOM, 'too many unknown codes');
   let res = await to(code);                  // the room with that code (404: none)
   if (res.status !== 404) return res;
   const real = await aliasCode(env, game, code);
@@ -509,8 +514,8 @@ export async function netUpgrade(request, env, ctx) {
     res = await to(real);
     if (res.status !== 404) return res;
   }
-  // neither a room nor a live alias: a failed join, unless the address is past the limit
-  if (!(await countFailedJoin(request, env, relaySettings(env)))) return refuse(E_ROOM, 'too many unknown codes');
+  // neither a room nor a live alias: a failed join
+  await countFailedJoin(request, env, S);
   const tally = env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
   if (tally) { if (ctx?.waitUntil) ctx.waitUntil(tally); else await tally; }
   return refuse(E_ROOM, 'room unknown');

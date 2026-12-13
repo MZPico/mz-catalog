@@ -235,22 +235,39 @@ async function limitKey(env, net) {
   return new Request(`https://${env.SITE_HOST ?? 'mzpico.com'}/net/limit/${hex.slice(0, 32)}`, { method: 'GET' });
 }
 
-/** A join to an unknown code: false when the address is past the limit (refused without counting),
- * else the failure is counted and true. The window slides, as relay.py's: the times of the failures
- * within it are kept, under a salted hash of the address. Not atomic: a soft limit. */
+/** the address's failed joins within the window: their times. The window slides, as relay.py's */
+async function recentFails(cache, key, S, now) {
+  const hit = await cache.match(key);
+  const times = hit ? await hit.json().catch(() => []) : [];
+  return (Array.isArray(times) ? times : []).filter((t) => t > now - S.joinWindow);
+}
+
+/** The owner's decision: an address past the limit is refused every join, a correct code or a live
+ * alias too, so that a guesser cannot tell them from wrong ones. Asked before any lookup, so the
+ * refusal is the same, as quick, for any code. A refused join is not counted: the block ends when the
+ * window has moved on. Creates and LIST are no joins to a room and are never asked about. */
+export async function joinBlocked(request, env, S, now = Date.now()) {
+  const cache = globalThis.caches?.default;
+  if (!cache) return false;
+  try {
+    return (await recentFails(cache, await limitKey(env, clientNet(request, env)), S, now)).length >= S.joinFails;
+  } catch (err) {
+    console.error('net join limit:', String(err));
+    return false;
+  }
+}
+
+/** a join to a code that is neither a live room nor a live alias: counted against the address, under a
+ * hash of it, for the window. Not atomic: a soft limit */
 export async function countFailedJoin(request, env, S, now = Date.now()) {
   const cache = globalThis.caches?.default;
-  if (!cache) return true;
+  if (!cache) return;
   try {
     const key = await limitKey(env, clientNet(request, env));
-    const hit = await cache.match(key);
-    let times = hit ? await hit.json().catch(() => []) : [];
-    times = (Array.isArray(times) ? times : []).filter((t) => t > now - S.joinWindow);
-    if (times.length >= S.joinFails) return false;
+    const times = await recentFails(cache, key, S, now);
     times.push(now);
     await cache.put(key, new Response(JSON.stringify(times), {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${Math.ceil(S.joinWindow / 1000)}` },
     }));
   } catch (err) { console.error('net join limit:', String(err)); }
-  return true;
 }
