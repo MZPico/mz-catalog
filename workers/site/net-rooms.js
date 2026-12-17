@@ -936,7 +936,12 @@ export class Lasting {
       this.passHost(now);                      // meets them here)
     }
     this.refresh(now);
-    if (r.permanent && !this.closed) this.hostCount(now);   // (the state may have moved: a countdown's end)
+    if (r.permanent && !this.closed) {         // (the state may have moved: a countdown cancelled by itself,
+      this.hostCount(now);                     // NOT ENOUGH PLAYERS, passes now; the lobby drawn again for it)
+      const host = this.host();
+      this.passHost(now);
+      if (this.host() !== host) this.refresh(now);
+    }
   }
 
   /** a permanent room's host time starts afresh: at the room's making, a host change, a match's end */
