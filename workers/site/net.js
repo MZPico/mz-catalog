@@ -55,7 +55,7 @@
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
 import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
-import { clean as cleanText, permanentCodes } from './net-modules.js';
+import { clean as cleanText, permanentBuild, permanentCodes } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
@@ -363,6 +363,10 @@ export class NetRoom {
       return this.viewers.join(ws, a, Number(msg.build ?? 0), Date.now());
     }
 
+    if (a?.perm && a.slot === -2 && op === 'join' && Number(msg.build ?? 0) !== permanentBuild(this.env)) {
+      send(ws, { op: 'error', code: E_BUILD, text: 'build mismatch' });   // the current version only, empty or not
+      return this.tally(['net-problem', 'version mismatch']);
+    }
     if (a?.perm && a.slot === -2 && op === 'join' && !this.room) {
       // an empty permanent room: this join makes it a lasting room, as a create and its HELLO would (the
       // joiner's HELLO gives the mode), and the join goes on as to any lasting room: the joiner is its host

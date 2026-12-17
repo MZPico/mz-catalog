@@ -22,7 +22,7 @@
 //    memory of one Durable Object, the limiter (net.js): no D1, no storage row,
 //    one request per join or claim; a soft limit.
 
-import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, permanentCodes, clean } from './net-modules.js';
+import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, permanentCodes, permanentBuild, clean } from './net-modules.js';
 
 export const STALE_MS = 11 * 60 * 1000;     // a row not updated for this long is ignored (its room died unseen)
 const REFRESH_MS = 5 * 60 * 1000;           // a room rewrites its row on a wake when it is this old
@@ -171,8 +171,9 @@ export async function claimAlias(env, room, want, platform, now) {
  * (`perm`) come first, in their order: one with someone in it as its row (whatever its build: the caller
  * keeps the builds it wants), an empty one made here with state 'empty' and build null (any build may
  * join it), so that an empty one costs no row. */
-export async function listedRooms(db, game, builds, now, perm = []) {
+export async function listedRooms(db, game, builds, now, perm = [], permBuild = null) {
   const b = builds ? [...new Set(builds)] : null;
+  if (b && !b.includes(permBuild)) perm = [];   // (the permanent rooms are the current version's only)
   const sql = `SELECT code, alias, build, state, machines, names, players, mode FROM net_rooms
     WHERE game = ? AND updated > ? AND ((listed = 1${b ? ` AND build IN (${b.map(() => '?').join(', ')})` : ''})${
       perm.length ? ` OR code IN (${perm.map(() => '?').join(', ')})` : ''})
@@ -181,7 +182,7 @@ export async function listedRooms(db, game, builds, now, perm = []) {
   const rows = results ?? [];
   for (const r of rows) if (perm.includes(r.alias)) r.alias = null;   // (an alias from before a code became permanent)
   const first = perm.map((code) => rows.find((r) => r.code === code)
-    ?? { code, alias: null, build: null, state: 'empty', machines: '', names: '', players: 0, mode: 0 });
+    ?? { code, alias: null, build: permBuild, state: 'empty', machines: '', names: '', players: 0, mode: 0 });
   return [...first, ...rows.filter((r) => !perm.includes(r.code)
     && r.machines.split(' ').filter(Boolean).length < SLOTS && r.players < 4)];
 }
@@ -227,7 +228,7 @@ export async function netRooms(request, env, ctx, bot = false) {
   const module = moduleFor(game);
   let rooms;
   try {
-    rooms = (await listedRooms(env.STATS, game, null, Date.now(), permanentCodes(env, game))).map((r) => ({
+    rooms = (await listedRooms(env.STATS, game, null, Date.now(), permanentCodes(env, game), permanentBuild(env))).map((r) => ({
       code: r.alias || r.code, mode: module.modeShort(r.mode), players: r.players,
       machines: r.machines.split(' ').filter(Boolean), names: rowNames(r), state: r.state, build: r.build,
     }));

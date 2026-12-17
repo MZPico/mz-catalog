@@ -196,6 +196,13 @@ export const KNOWN_GAMES = new Set([BomberNet.GAME]);
  * listed always, empty or not (an empty one costs nothing: its list entry is made from this setting); a
  * join to an empty one makes it a lasting room with the joiner as its host; emptied, it is deleted. */
 export const PERMANENT_GAMES = new Set([BomberNet.GAME]);
+/** the only build a permanent room takes (RELAY_PERMANENT_BUILD, default BomberNet's current BUILD_ID: bump
+ * it with each release, with meta.yaml's rooms.build): another one gets BUILD MISMATCH, empty or not */
+export function permanentBuild(env) {
+  const n = Number(env?.RELAY_PERMANENT_BUILD ?? 0x0800);
+  return Number.isInteger(n) ? n : 0x0800;
+}
+
 export function permanentCodes(env, game) {
   if (!PERMANENT_GAMES.has(game)) return [];
   const v = String(env?.RELAY_PERMANENT ?? 'PLAY,CZSK');

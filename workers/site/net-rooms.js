@@ -60,7 +60,7 @@ export function relaySettings(env) {
   const S = {
     gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
-    list: s('RELAY_LIST_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
+    list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
     removed: s('RELAY_REMOVED_S', 60),
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
@@ -96,7 +96,7 @@ export function lastingRoom(room, mode, alias, taken, now) {
     kind: 'lasting', slots: SLOTS, settings: '', running: false, createdAt: now,
     state: LOBBY, mode, alias, taken, listed: true, note: null, idleFrom: now, warned: false,
     cdBegin: 0, cdDeadline: null, startBy: 0, seed: 0, roster: [], table: [0xFF, 0xFF, 0xFF, 0xFF], total: 0, delay: 3,
-    seenFloor: now, lastInput: now, endBy: 0, startedAt: 0,
+    seenFloor: now, lastInput: now, endBy: 0, startedAt: 0, hostFrom: now,
   });
 }
 
@@ -237,6 +237,7 @@ export class Lasting {
     // (a silent lobby member has no deadline of its own: it is checked whenever the object wakes, as
     // the design says, so that a quiet lobby, whose heartbeats the runtime answers, never wakes for it)
     if (r.state === LOBBY) ds.push(r.idleFrom + S.idle - (r.warned ? 0 : S.warn));
+    if (r.state === LOBBY && r.permanent && this.list.length >= 2) ds.push((r.hostFrom ?? now) + S.permanentHost);
     else if (r.state === COUNTDOWN) {
       if (r.cdDeadline == null) ds.push(r.cdBegin + FLAGS_WAIT_MS);
       else {
@@ -342,6 +343,7 @@ export class Lasting {
     this.list = this.list.filter((x) => x !== m);
     if (!this.list.length) return this.delete();
     if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
+    if (wasHost) this.room.hostFrom = now;
     this.postMembers();
     this.idleReset(now);
   }
@@ -831,6 +833,7 @@ export class Lasting {
     }
     r.roster = [];
     r.startedAt = 0;
+    r.hostFrom = now;                          // (a permanent room's host: its 2 minutes from the match's end)
     r.state = LOBBY;
     r.note = note;
     this.idleReset(now);
@@ -904,8 +907,26 @@ export class Lasting {
     if (r.state === LOBBY) {
       if (now - r.idleFrom >= S.idle) return this.closeRoom();
       r.warned = now - r.idleFrom >= S.idle - S.warn;
+      this.passHost(now);
     }
     this.refresh(now);
+  }
+
+  /** A permanent room's host that has not started a match for RELAY_PERMANENT_HOST_S while 2 or more machines
+   * are in the lobby passes the role on to the next in join order, and stays as a member (it goes last).
+   * Not in the middle of the removal chord. The time runs from the room's making, the last host change, the
+   * last match's end, and from the room having had one machine only. */
+  passHost(now) {
+    const r = this.room, host = this.host();
+    if (!r.permanent) return;
+    if (this.list.length < 2 || !host) { r.hostFrom = now; return; }
+    r.hostFrom ??= now;
+    if (host.d.space || now - r.hostFrom < this.S.permanentHost) return;
+    host.d.order = this.nextOrder(now);
+    host.d.mark = null;
+    this.list = [...this.list.filter((x) => x !== host), host];
+    r.hostFrom = now;
+    r.note = `${this.host().d.name || 'MACHINE 1'} IS HOST NOW`;   // (the new host's row is 1)
   }
 
   /** the state's next moves, then each member's rows, then what the windows allow (twice: a SETUP

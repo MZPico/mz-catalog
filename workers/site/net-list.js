@@ -14,7 +14,7 @@
 // runtime's auto-response here), because a viewer after GO must get nothing,
 // not even a pong; viewers are few, and stay a short while.
 
-import { moduleFor, permanentCodes, ROWS, SLOTS, centre, leftRight } from './net-modules.js';
+import { moduleFor, permanentBuild, permanentCodes, ROWS, SLOTS, centre, leftRight } from './net-modules.js';
 import { listedRooms, listRow } from './net-registry.js';
 import { relaySettings, toHex, fromHex, RELAY_ADDR } from './net-rooms.js';
 
@@ -132,7 +132,7 @@ export class ListRoom {
     const want = [...new Set(builds)].filter((b) => !(now - (this.data.get(b)?.at ?? -Infinity) < fresh));
     if (!want.length || !this.h.env.STATS) return;
     let rows;
-    try { rows = await listedRooms(this.h.env.STATS, this.game, want, now, permanentCodes(this.h.env, this.game)); } catch (err) {
+    try { rows = await listedRooms(this.h.env.STATS, this.game, want, now, permanentCodes(this.h.env, this.game), permanentBuild(this.h.env)); } catch (err) {
       console.error('list room: read', String(err));
       return;
     }
