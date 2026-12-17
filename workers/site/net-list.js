@@ -3,7 +3,7 @@
 // reference is BomberNet's relay/relay.py, ListRoom): the NetRoom Durable
 // Object named `<game>:LIST`, one for all viewers of a game. A join to LIST
 // takes any build; each viewer sees the listed lasting rooms of its own game and
-// build (from the registry, net-registry.js), 6 to a page, with its own
+// build (from the registry, net-registry.js), 3 to a page and two lines each, with its own
 // highlight. SPACE sends GO with the room's real code, and then nothing more
 // goes to that viewer.
 //
@@ -19,9 +19,9 @@ import { listedRooms, listRow } from './net-registry.js';
 import { relaySettings, toHex, fromHex, RELAY_ADDR } from './net-rooms.js';
 
 export const LIST_CODE = 'LIST';
-const PER_PAGE = 6;
+const PER_PAGE = 3;                         // rooms a page: two lines each
 const WINDOW = 4, OUTBOX_MAX = 8;
-const LIST_MAX = 96;                        // rooms a viewer can page through (16 pages): its attachment stays small
+const LIST_MAX = 24;                        // rooms a viewer can page through (8 pages): its attachment stays small (2 KB)
 const HELLO_FRESH_MS = 1000;                // a HELLO reads the registry unless the last read is this fresh
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_GO = 0x03;
@@ -161,7 +161,10 @@ export class ListRoom {
     if (!n) R[1] = [centre('NO OPEN ROOMS - HOST ONE'), false];
     for (let i = 0; i < PER_PAGE; i++) {
       const k = page * PER_PAGE + i;
-      if (k < n) R[1 + i] = [d.snap[k][1], k === d.sel];
+      if (k >= n) continue;                  // both lines of the chosen room highlighted
+      const [l1, l2] = Array.isArray(d.snap[k][1]) ? d.snap[k][1] : [d.snap[k][1], ''];   // (a one-line snap from before)
+      R[1 + 2 * i] = [l1, k === d.sel];
+      R[2 + 2 * i] = [l2, k === d.sel];
     }
     R[7] = [centre('SPACE JOIN  BREAK LEAVE'), false];
     return R;

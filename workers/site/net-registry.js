@@ -192,14 +192,16 @@ export function rowNames(r) {
   return Array.from({ length: n }, (_, i) => names[i] ?? '');
 }
 
-/** a room's row in the list room: `ANNA  DM  2P  WAIT  MZ800 ZX48`, a member with a name by its name
- * (`ANNA  DM  2P  WAIT  ANNA ZX48`), cut at 30 columns */
+/** a room's two lines in the list room: the room (`ANNA  DM  2P  WAIT`), then its members, each by its
+ * name and machine or the machine alone (`  ANNA ZX48  BOB MZ800  CPC`), cut at 30 columns; an empty
+ * permanent room `PLAY  EMPTY` and `  JOIN TO HOST` */
 export function listRow(module, r) {
-  if (r.state === 'empty') return clean(`${r.code}  EMPTY - JOIN TO HOST`).trimEnd();
-  const names = rowNames(r);
-  const machines = r.machines.split(' ').filter(Boolean).map((p, i) => names[i] || (MACHINE_SHORT[p] ?? 'OTHER')).join(' ');
-  const full = r.machines.split(' ').filter(Boolean).length >= SLOTS;   // (only a permanent room is listed full)
-  return clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${full ? 'FULL' : r.state === 'playing' ? 'PLAY' : 'WAIT'}  ${machines}`).trimEnd();
+  if (r.state === 'empty') return [clean(`${r.code}  EMPTY`).trimEnd(), '  JOIN TO HOST'];
+  const names = rowNames(r), ms = r.machines.split(' ').filter(Boolean);
+  const full = ms.length >= SLOTS;           // (only a permanent room is listed full)
+  const members = ms.map((p, i) => (names[i] ? `${names[i]} ` : '') + (MACHINE_SHORT[p] ?? 'OTHER')).join('  ');
+  return [clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${full ? 'FULL' : r.state === 'playing' ? 'PLAY' : 'WAIT'}`).trimEnd(),
+    clean(`  ${members}`).trimEnd()];
 }
 
 /** GET /net/rooms?game=<id>: the open rooms, for a web page (the title page's list); cached for 10 s per
