@@ -50,7 +50,7 @@
 
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
-import { aliasCode, claimAlias, limitKey, ROOM_CODE } from './net-registry.js';
+import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
 import { clean as cleanText } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -121,26 +121,26 @@ export class NetRoom {
 
   /** The limiter (the object named 'limits', one for all): each address's attempts that count towards
    * the failed-join limit (joins to unknown codes, and claims of a chosen code), in a sliding window,
-   * in memory, under hashes of the addresses, never the addresses. A block (the limit reached) is also
-   * written to storage, one row, so that an eviction or a deploy does not lift it; the counts below
-   * the limit are lost then (a soft limit). Each op checks and counts in one turn:
+   * in memory, under keyed hashes of the addresses (netKey: an HMAC with the secret STATS_SALT), never the
+   * addresses. A join's address comes as `net` (from netUpgrade, which runs in the front Worker: the
+   * shim's env may differ), and is hashed here; a claim's comes hashed already (`key`, from its room,
+   * the same env). A block (the limit reached) is also written to storage, one row, so that an eviction
+   * or a deploy does not lift it; the counts below the limit are lost then (a soft limit). Nothing is
+   * kept past the window: expired counts and blocks are swept at every op and by an alarm at the
+   * oldest one's end (one row a window at most). Without STATS_SALT nothing is counted or blocked.
+   * Each op checks and counts in one turn:
    *   'begin'   a join: past the limit (blocked), else counted at once, provisionally ({t});
    *   'ok'      the join found a room: its provisional count ({t}) is taken back;
    *   'attempt' a claim: past the limit, else counted.
    * So parallel joins or claims cannot all pass a check before any of them is counted. */
   async limit(request) {
-    const { key, op, t: stamp } = await request.json();
+    const body = await request.json(), { op, t: stamp } = body;
+    const key = body.key ?? await netKey(body.net, this.env);
+    if (!key) return Response.json({ blocked: false, t: null });   // (no secret: no hash kept, no block)
     const S = relaySettings(this.env);
-    if (!this.limits) {                        // after a load: the blocks still running
-      this.limits = new Map();
-      this.blocks = new Map();
-      const now = Date.now(), gone = [];
-      for (const [k, until] of await this.ctx.storage.list({ prefix: 'b:' })) {
-        if (until > now) this.blocks.set(k.slice(2), until); else gone.push(k);
-      }
-      if (gone.length) await this.ctx.storage.delete(gone.slice(0, 128));
-    }
+    await this.loadLimits();
     const now = Date.now();
+    this.sweepLimits(now);
     let t = (this.limits.get(key) ?? []).filter((x) => x > now - S.joinWindow);
     if (op === 'ok') {
       const i = t.indexOf(stamp);
@@ -168,7 +168,45 @@ export class NetRoom {
       if (this.limits.size <= LIMIT_KEYS) break;
       this.limits.delete(k);
     }
+    this.armLimits(now);
     return Response.json({ blocked, t: mine });
+  }
+
+  async loadLimits() {
+    if (this.limits) return;                   // after a load: the blocks still running
+    this.limits = new Map();
+    this.blocks = new Map();
+    const now = Date.now(), gone = [];
+    for (const [k, until] of await this.ctx.storage.list({ prefix: 'b:' })) {
+      if (until > now) this.blocks.set(k.slice(2), until); else gone.push(k);
+    }
+    if (gone.length) await this.ctx.storage.delete(gone.slice(0, 128));
+  }
+
+  /** the limiter forgets what is past the window: counts in memory, blocks in memory and storage */
+  sweepLimits(now) {
+    const S = relaySettings(this.env);
+    for (const [k, t] of this.limits) if (!t.some((x) => x > now - S.joinWindow)) this.limits.delete(k);
+    for (const [k, until] of this.blocks) {
+      if (until > now) continue;
+      this.blocks.delete(k);
+      this.ctx.storage.delete(`b:${k}`).catch(() => {});
+    }
+  }
+
+  /** the limiter's alarm at the end of the oldest count or block: set only when none is set or this is
+   * earlier (each setAlarm is a row) */
+  armLimits(now) {
+    const S = relaySettings(this.env);
+    let at = Infinity;
+    for (const t of this.limits.values()) for (const x of t) at = Math.min(at, x + S.joinWindow);
+    for (const until of this.blocks.values()) at = Math.min(at, until);
+    if (at === Infinity) return;
+    at = Math.max(at, now + 1000);
+    if (this.limitAlarm == null || at < this.limitAlarm) {
+      this.limitAlarm = at;
+      this.ctx.storage.setAlarm(at).catch((err) => { console.error('net limit: setAlarm', String(err)); this.limitAlarm = null; });
+    }
   }
 
   /** A room lives while it has sockets: one left behind by a deploy (which drops the sockets without
@@ -245,6 +283,10 @@ export class NetRoom {
     return m;
   }
 
+  isLimiter() {
+    try { return this.ctx.id?.name === 'limits'; } catch { return false; }
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/limit') return this.limit(request);
@@ -257,7 +299,9 @@ export class NetRoom {
     const bin = url.searchParams.get('bin') === '1';
     const list = !create && code === LIST_CODE;
     // a creator's chosen code obeys the failed-join limit: the hash of its address, for the limiter;
-    // a joiner's is kept too, for a lasting room's host removing it (and the block on its rejoining)
+    // a joiner's is kept too, for a lasting room's host removing it (and the block on its rejoining):
+    // keyed hashes (netKey), never the address; null without the secret. Members connected before
+    // this was deployed have none: removing one blocks nothing (acceptable, and gone after a deploy)
     const addr = list ? null : await limitKey(request, this.env);
     const lim = create ? addr : null;
     // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
@@ -461,7 +505,7 @@ export class NetRoom {
         // it is refused before any lookup, and TAKEN tells nothing about the code
         let got = 'refused';
         if (ROOM_CODE.test(want)) {
-          const { blocked } = await limit(this.env, a.lim, 'attempt');
+          const { blocked } = await limit(this.env, { key: a.lim }, 'attempt');
           got = blocked ? 'blocked' : await claimAlias(this.env, room, want, a.platform, Date.now());
         }
         if (got === 'granted') alias = want;
@@ -515,6 +559,13 @@ export class NetRoom {
   }
 
   async alarm() {
+    if (this.isLimiter()) {                    // the limiter: forget what is past the window
+      this.limitAlarm = null;
+      await this.loadLimits();
+      this.sweepLimits(Date.now());
+      this.armLimits(Date.now());
+      return;
+    }
     await this.load();
     if (this.viewers) return this.viewers.alarm(Date.now());
     if (this.lasting) return this.lasting.alarm(Date.now());
@@ -540,11 +591,11 @@ export class NetRoom {
 
 /** Ask the limiter (see NetRoom.limit): {blocked, t}. One that cannot be reached, or does not answer
  * within LIMIT_WAIT_MS, blocks nothing: a join or a claim never waits long for it. */
-async function limit(env, key, op, t = null) {
-  if (!key) return { blocked: false, t: null };
+async function limit(env, who, op, t = null) {
+  if (!who?.key && !who?.net) return { blocked: false, t: null };
   try {
     const ask = env.NET_ROOM.get(env.NET_ROOM.idFromName('limits')).fetch('https://room/limit',
-      { method: 'POST', body: JSON.stringify({ key, op, t }) }).then((r) => r.json());
+      { method: 'POST', body: JSON.stringify({ ...who, op, t }) }).then((r) => r.json());
     const late = new Promise((resolve) => setTimeout(() => resolve(null), LIMIT_WAIT_MS));
     const r = await Promise.race([ask, late]);
     if (!r) console.error('net limit: no answer in time');
@@ -596,11 +647,11 @@ export async function netUpgrade(request, env, ctx) {
   // past the failed-join limit every join is refused before any lookup: the same answer for any code.
   // Else the join counts at once, provisionally, and is taken back when it finds a room (in the
   // background), so that parallel joins cannot all pass the check before any of them is counted
-  const key = await limitKey(request, env);
-  const { blocked, t } = await limit(env, key, 'begin');
+  const who = { net: clientNet(request, env) };   // (hashed in the limiter, with the site's own secret)
+  const { blocked, t } = await limit(env, who, 'begin');
   if (blocked) return refuse(E_ROOM, 'too many unknown codes');
   const found = (r) => {
-    const back = limit(env, key, 'ok', t);
+    const back = limit(env, who, 'ok', t);
     if (ctx?.waitUntil) ctx.waitUntil(back);
     return r;
   };

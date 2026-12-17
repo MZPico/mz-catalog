@@ -201,7 +201,8 @@ export async function netRooms(request, env, ctx, bot = false) {
   const game = Number(url.searchParams.get('game') ?? 0x424E);
   if (!KNOWN_GAMES.has(game)) return new Response('{"error":"unknown game"}', { status: 400, headers });
   if (bot) {
-    return new Response(JSON.stringify({ game, rooms: [] }), { headers: { ...headers, 'Cache-Control': 'public, max-age=3600' } });
+    // (not cached anywhere: a shared proxy, or a browser once taken for a robot, must not keep an empty list)
+    return new Response(JSON.stringify({ game, rooms: [] }), { headers: { ...headers, 'Cache-Control': 'private, no-store' } });
   }
   if (!env.STATS) return new Response('{"error":"registry not bound"}', { status: 503, headers });
   const key = new Request(new URL(`/net/rooms?game=${game}`, request.url), { method: 'GET' });
@@ -248,9 +249,18 @@ export function netOf(ip) {
   return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
 }
 
-/** The limit's key for a request's address: a hash (a fixed salt, kept in memory for the window only),
- * the same for mzpico.com/net and the api.mzpico.com shim */
-export async function limitKey(request, env) {
-  const data = new TextEncoder().encode(`mz-catalog|net-join|${clientNet(request, env)}`);
-  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+/** An address's key (clientNet's form: IPv4, or an IPv6 /64): an HMAC-SHA-256 keyed with the site's secret
+ * STATS_SALT, cut to 128 bits, so that it cannot be turned back into the address by trying them all. null
+ * without the secret: then nothing is stored and nothing is blocked (fail safe). Computed only in the
+ * site Worker's Durable Objects (the limiter, a room), whose env is the same for mzpico.com/net and the
+ * api.mzpico.com shim: the failed-join count and a removal's block use the same key. */
+export async function netKey(net, env) {
+  const salt = env?.STATS_SALT;
+  if (!salt || !net) return null;
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(salt), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`mz-catalog|net-join|${net}`));
+  return [...new Uint8Array(mac)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/** The key of a request's address (see netKey); in a Durable Object only */
+export function limitKey(request, env) { return netKey(clientNet(request, env), env); }

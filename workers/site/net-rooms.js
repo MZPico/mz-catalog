@@ -260,6 +260,7 @@ export class Lasting {
     }
     if (this.reg.pendingAt != null) ds.push(this.reg.pendingAt);   // a registry change waiting for its turn
     for (const at of this.closing.values()) ds.push(at);           // a removed machine to drop
+    for (const at of Object.values(this.room.blocks ?? {})) ds.push(at);   // a removal's block to forget
     if (!ds.length) return null;
     return Math.max(Math.min(...ds), now + ALARM_MIN_MS);
   }
@@ -481,16 +482,20 @@ export class Lasting {
 
   /** The host removes a machine, in the lobby: its screen says so for REMOVED_SHOW_MS, then it is dropped
    * (the game shows ROOM CLOSED OR CONNECTION LOST); its address (the hash the join limit uses, IPv6 per
-   * /64) may not join this room again for RELAY_REMOVED_S: a block in the room's record, no D1. */
+   * /64; an HMAC with the secret STATS_SALT, never the address) may not join this room again for
+   * RELAY_REMOVED_S: a block in the room's record, no D1, dropped from it when it ends (an alarm). */
   evict(x, now) {
     const r = this.room;
     if (!this.list.includes(x) || x === this.host() || r.state !== LOBBY) return;
     const blocks = {};
     for (const [k, t] of Object.entries(r.blocks ?? {})) if (t > now) blocks[k] = t;
+    // (a member connected before the removal was deployed, or with no STATS_SALT, has no addr: no block)
     if (x.d.addr) blocks[x.d.addr] = now + this.S.removed;
     r.blocks = blocks;
     if (x.d.hello && !x.d.inMatch) {           // (best effort: what the window takes; it is closed anyway)
-      x.want = x.d.rows.map((w) => w ?? ['', false]);
+      // only rows 5 to 7 go: rows never sent stay so (else they would fill the window first)
+      x.d.rows = x.d.rows.map((w) => w ?? ['', false]);
+      x.want = x.d.rows.map((w) => [...w]);
       x.want.splice(5, 3, [centre('THE HOST REMOVED THIS MACHINE'), false], ['', false], ['', false]);
       this.flush(x, now);
     }
@@ -562,7 +567,7 @@ export class Lasting {
     const r = this.room;
     Object.assign(r, { state: COUNTDOWN, note: null, cdBegin: now, cdDeadline: null });
     for (const m of this.list) {
-      m.d.sittingOut = false;
+      Object.assign(m.d, { sittingOut: false, space: false, armed: false, mark: null });
       if (m.d.hello && !m.d.inMatch) {
         m.d.eligible = true;
         m.d.flagsNumber = null;
@@ -885,6 +890,9 @@ export class Lasting {
 
   tick(now) {
     const r = this.room, S = this.S;
+    if (r.blocks && Object.values(r.blocks).some((t) => t <= now)) {   // a block is kept no longer than it runs
+      r.blocks = Object.fromEntries(Object.entries(r.blocks).filter(([, t]) => t > now));
+    }
     this.silence(now);
     if (this.closed) return;
     if (r.state === RUNNING || r.state === ENDING) this.goneCheck(now);
