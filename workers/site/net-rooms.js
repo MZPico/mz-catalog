@@ -941,10 +941,11 @@ export class Lasting {
     return (r.hostUsed ?? 0) + (r.counting ? now - (r.accAt ?? now) : 0);
   }
 
-  /** at each event: whether the host time runs from now on. The record changes only when that does (a join
-   * or leave across 2 machines, a countdown, a match), not at every key: no write of its own per event */
+  /** at each event: whether the host time runs from now on: with 2 or more machines in, in the lobby or a
+   * countdown (a cancelled start must not stop it), not in a match. The record changes only when that does
+   * (a join or leave across 2 machines, a match), not at every key: no write of its own per event */
   hostCount(now) {
-    const r = this.room, want = !!r.permanent && r.state === LOBBY && this.list.length >= 2;
+    const r = this.room, want = !!r.permanent && (r.state === LOBBY || r.state === COUNTDOWN) && this.list.length >= 2;
     if (want === !!r.counting) return;
     Object.assign(r, { hostUsed: this.hostUsed(now), accAt: now, counting: want });
   }
@@ -960,13 +961,14 @@ export class Lasting {
   }
 
   /** A permanent room's host passes the role on to the next in join order (and goes last itself, still a
-   * member) when its time, RELAY_PERMANENT_HOST_S, is used up: counted only while 2 or more machines are in
-   * the lobby (not while it is alone, nor in a countdown or a match), from the room's making, its own becoming
+   * member) when its time, RELAY_PERMANENT_HOST_S, is used up: counted only while 2 or more machines are in,
+   * in the lobby or a countdown (not while it is alone, nor in a match), from the room's making, its own becoming
    * host or the last match's end; each machine it removes costs RELAY_PERMANENT_REMOVE_PENALTY_S of it. Not
    * while it holds SPACE (the chord), for RELAY_PERMANENT_HOLD_S at most from when the pass came due. As
    * relay.py's pass_host. */
   passHost(now) {
     const r = this.room, S = this.S, host = this.host();
+    // (never in a countdown: at its cancel, which is an event, or its match resets the time)
     if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host) return;
     if (this.hostUsed(now) < S.permanentHost) return;
     if (r.passDue == null) r.passDue = now;
