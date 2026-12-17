@@ -22,9 +22,11 @@
 //
 // One alarm, always the earliest deadline (the silence check in a match, the
 // countdown's seconds, the start's 2 s, ENDING, 60 s without input, the idle
-// warning and close). A silent lobby member is checked whenever the object
-// wakes, not with an alarm of its own. It is set again only when it fires or when an earlier deadline
-// appears; inputs never move it (each setAlarm is a row written). The IDLE
+// warning and close, and while 2 or more machines are in the lobby, the
+// earliest a member can have been silent for RELAY_SILENT_S). Silent lobby
+// members are also checked whenever the object wakes. It is set again only
+// when it fires or when an earlier deadline appears; inputs never move it
+// (each setAlarm is a row written). The IDLE
 // heartbeat is answered by the runtime (setWebSocketAutoResponse) without
 // waking the object; getWebSocketAutoResponseTimestamp gives its time.
 // The registry row is written by the events (net-registry.js says how often);
@@ -244,10 +246,16 @@ export class Lasting {
   /** the earliest deadline, for the single alarm */
   deadline(now) {
     const r = this.room, S = this.S, ds = [];
-    // (a silent lobby member has no deadline of its own: it is checked whenever the object wakes, as
-    // the design says, so that a quiet lobby, whose heartbeats the runtime answers, never wakes for it)
     if (r.state === LOBBY) {
       ds.push(r.idleFrom + S.idle - (r.warned ? 0 : S.warn));
+      // the silence check, while 2 or more machines are in: the earliest a lobby member can have been
+      // silent for RELAY_SILENT_S. A dead link (a machine switched off, Wi-Fi lost) sends no Close, and
+      // its heartbeat was answered by the runtime, so nothing else would wake the object to drop it and
+      // redraw the others' lines. Alone, nobody sees the rows: its first event (a join) or the idle close
+      // finds it. About one alarm per RELAY_SILENT_S per lobby with 2+ machines; none in a match (its own
+      // silence check runs) and none for a lone machine.
+      const lobby = this.list.filter((m) => !m.d.inMatch);
+      if (lobby.length >= 2) ds.push(Math.min(...lobby.map((m) => this.lastSeen(m))) + S.silent);
       const p = this.passAt(now);
       if (p != null && p > now) ds.push(p);          // (only a future one: never an alarm loop)
     } else if (r.state === COUNTDOWN) {
