@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
+Disallow: /net/
 
 Sitemap: https://mzpico.com/sitemap.xml

@@ -204,7 +204,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/net') return netUpgrade(request, env, ctx);   // multiplayer relay (Durable Object)
-    if (url.pathname === '/net/rooms') return netRooms(request, env, ctx);   // the relay's open rooms (registry)
+    if (url.pathname === '/net/rooms') return netRooms(request, env, ctx, isBot(request));   // the relay's open rooms (registry)
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     // Our own pages always send a User-Agent. Requests to /api/* without one are
     // scanners; answering here keeps them out of the database, the counters and the

@@ -15,12 +15,14 @@
 //  - a join reads D1 only when its code is no room (the alias lookup); a create
 //    reads one row per random code (is it a live alias?);
 //  - the list room reads the listed rooms of its viewers' builds every
-//    RELAY_LIST_S while it has viewers; GET /net/rooms is cached for 10 s;
+//    RELAY_LIST_S while it has viewers; GET /net/rooms is cached for 10 s (the
+//    title page asks every 15 s while it is visible and in use; robots and
+//    unknown game ids get no query);
 //  - the failed-join count (failed joins and chosen-code claims) lives in the
 //    memory of one Durable Object, the limiter (net.js): no D1, no storage row,
 //    one request per join or claim; a soft limit.
 
-import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, clean } from './net-modules.js';
+import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, clean } from './net-modules.js';
 
 export const STALE_MS = 11 * 60 * 1000;     // a row not updated for this long is ignored (its room died unseen)
 const REFRESH_MS = 5 * 60 * 1000;           // a room rewrites its row on a wake when it is this old
@@ -180,13 +182,18 @@ export function listRow(module, r) {
   return clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${r.state === 'playing' ? 'PLAY' : 'WAIT'}  ${machines}`).trimEnd();
 }
 
-/** GET /net/rooms?game=<id>: the open rooms, for a web page; cached for 10 s */
-export async function netRooms(request, env, ctx) {
-  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
+/** GET /net/rooms?game=<id>: the open rooms, for a web page (the title page's list); cached for 10 s per
+ * colo. Only the games with a module (KNOWN_GAMES): another id would be a fresh D1 query past the cache.
+ * Robots (`bot`: index.js asks metrics.js's isBot) get an empty list without a query (as /api/stats); never indexed (and /net/ is in robots.txt). */
+export async function netRooms(request, env, ctx, bot = false) {
+  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'X-Robots-Tag': 'noindex' };
   if (request.method !== 'GET') return new Response('{"error":"GET only"}', { status: 405, headers });
   const url = new URL(request.url);
   const game = Number(url.searchParams.get('game') ?? 0x424E);
-  if (!Number.isInteger(game) || game < 0 || game > 0xFFFF) return new Response('{"error":"bad game"}', { status: 400, headers });
+  if (!KNOWN_GAMES.has(game)) return new Response('{"error":"unknown game"}', { status: 400, headers });
+  if (bot) {
+    return new Response(JSON.stringify({ game, rooms: [] }), { headers: { ...headers, 'Cache-Control': 'public, max-age=3600' } });
+  }
   if (!env.STATS) return new Response('{"error":"registry not bound"}', { status: 503, headers });
   const key = new Request(new URL(`/net/rooms?game=${game}`, request.url), { method: 'GET' });
   const hit = await caches.default.match(key);
