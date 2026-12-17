@@ -37,27 +37,30 @@ export function centre(s) {
 }
 
 // ---- the players' names (BomberNet/docs/rooms-design.md, "Names"; relay.py's hello_name) ----
-// HELLO's bytes 8..15: up to 8 characters, A-Z and 0-9, ending at the first 0 or '-'. Anything else
-// in them, or a name the filter blocks (net-names.json, BomberNet's relay/names.json, best effort),
+// HELLO's bytes 8..15: up to 8 characters, A-Z and 0-9, the blanks ('-' or 0) dropped (AN-A is ANA).
+// Anything else in them, or a name the filter blocks (net-names.json, BomberNet's relay/names.json, best effort),
 // is no name: the row shows the machine.
 export const NAME_LEN = 8;
 const NAME = /^[A-Z0-9]+$/;
 
-/** the filter: digits read as letters, the allowed words struck out, then any blocked stem in what
- * is left, as it is or with runs of a letter cut to one */
+const ALLOW = [...NAMES.allow].sort((x, y) => y.length - x.length);
+
+/** the filter: a raw code as typed; else digits read as letters, an allowed word the name begins with
+ * set aside (the longest), then any blocked stem in the rest, as it is or with runs of three or more of
+ * a letter cut to one */
 export function nameBlocked(name) {
-  let f = [...name.toUpperCase()].map((c) => NAMES.leet[c] ?? c).join('');
-  for (const a of NAMES.allow) f = f.split(a).join('.');
-  const runs = [...f].filter((c, i) => i === 0 || c !== f[i - 1]).join('');
+  const n = name.toUpperCase();
+  if (NAMES.raw.some((r) => n.includes(r))) return true;
+  let f = [...n].map((c) => NAMES.leet[c] ?? c).join('');
+  const a = ALLOW.find((w) => f.startsWith(w));
+  if (a) f = '.' + f.slice(a.length);
+  const runs = f.replace(/(.)\1\1+/g, '$1');
   return NAMES.block.some((b) => f.includes(b) || runs.includes(b));
 }
 
 /** HELLO's name, checked: '' for none */
 export function helloName(b) {
-  let raw = [...b.slice(8, 8 + NAME_LEN)];
-  const end = raw.findIndex((c) => c === 0 || c === 0x2D);
-  if (end >= 0) raw = raw.slice(0, end);
-  const name = String.fromCharCode(...raw);
+  const name = String.fromCharCode(...[...b.slice(8, 8 + NAME_LEN)].filter((c) => c !== 0 && c !== 0x2D));
   return name && NAME.test(name) && !nameBlocked(name) ? name : '';
 }
 
