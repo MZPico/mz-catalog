@@ -61,6 +61,13 @@ export class GameModule {
     R[0] = [leftRight(`ROOM ${r.alias || r.code}`, this.modeName(r.mode)), false];
     if (m === host && r.taken) R[0] = [centre(`${r.taken} TAKEN - ROOM ${r.code}`), false];
     room.list.slice(0, SLOTS).forEach((x, i) => { R[1 + i] = [this.memberRow(room, i, x), x === m]; });
+    const mark = m === host && r.state === LOBBY ? room.marked(m) : null;
+    if (mark) {                                // the host chooses a machine to remove (Lasting.hostKeys)
+      const i = room.list.indexOf(mark);
+      R[1 + i] = [this.memberRow(room, i, mark, 'REMOVE'), true];
+    } else if (m === host && r.state === LOBBY && room.list.length >= 2 && room.list.length < SLOTS) {
+      R[4] = [centre('HOLD SPACE - DOWN TO REMOVE'), false];   // (a full room has no row for it)
+    }
     const players = room.players(), d = m.d;
     let s5, s6, s7;
     if (r.state === COUNTDOWN) {
@@ -70,6 +77,8 @@ export class GameModule {
     } else if (PLAYING.has(r.state)) {
       s5 = d.away ? 'AWAY - PRESS ANY KEY' : d.sittingOut ? 'YOU SIT OUT THIS MATCH' : 'MATCH RUNNING - YOU PLAY NEXT';
       [s6, s7] = ['', 'BREAK LEAVE'];
+    } else if (mark) {
+      [s5, s6, s7] = [`REMOVE MACHINE ${room.list.indexOf(mark) + 1}`, 'LEFT OR RIGHT - YES', 'LET GO OF SPACE - NO'];
     } else {
       if (r.warned) s5 = 'ROOM CLOSES IN 1 MIN';
       else if (d.away) s5 = 'AWAY - PRESS ANY KEY';
@@ -85,10 +94,10 @@ export class GameModule {
     return R;
   }
 
-  memberRow(room, i, x) {
+  memberRow(room, i, x, right = null) {
     const r = room.room, d = x.d, name = MACHINES[d.platform] ?? 'MACHINE', e = room.entryOf(x);
-    let right;
-    if (d.away) right = 'AWAY';
+    if (right != null) { /* given */ }
+    else if (d.away) right = 'AWAY';
     else if (PLAYING.has(r.state) && d.inMatch) right = 'PLAYING';
     else if (PLAYING.has(r.state) && e && e.gone) right = 'OUT';
     else if (PLAYING.has(r.state)) right = 'NEXT';
@@ -138,6 +147,9 @@ export class BomberNet extends GameModule {
     return `GAME OVER - STAGE ${stage}`;
   }
 }
+
+/** the game ids with a module: the only ones GET /net/rooms answers for */
+export const KNOWN_GAMES = new Set([BomberNet.GAME]);
 
 export function moduleFor(game) {
   return game === BomberNet.GAME ? new BomberNet() : new GameModule();

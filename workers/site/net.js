@@ -256,15 +256,17 @@ export class NetRoom {
     const code = (url.searchParams.get('code') ?? '').toUpperCase();
     const bin = url.searchParams.get('bin') === '1';
     const list = !create && code === LIST_CODE;
-    // a creator's chosen code obeys the failed-join limit: the hash of its address, for the limiter
-    const lim = create ? await limitKey(request, this.env) : null;
+    // a creator's chosen code obeys the failed-join limit: the hash of its address, for the limiter;
+    // a joiner's is kept too, for a lasting room's host removing it (and the block on its rejoining)
+    const addr = list ? null : await limitKey(request, this.env);
+    const lim = create ? addr : null;
     // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
     if (!create && !list && !(await this.alive())) return new Response('room unknown', { status: 404 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
-    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, lim, platform: platformOf(request, url) });
+    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, lim, addr, platform: platformOf(request, url) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -305,6 +307,9 @@ export class NetRoom {
         if (Number(msg.build ?? 0) !== this.room.build) {
           send(ws, { op: 'error', code: E_BUILD, text: 'build mismatch' });
           return this.tally(['net-problem', 'version mismatch']);
+        }
+        if (this.lasting.blocked(a.addr, Date.now())) {   // removed by the host lately: error 7, as a full room
+          return send(ws, { op: 'error', code: E_ROOM, text: 'removed by the host' });
         }
         const firstGuest = !this.room.joined;
         // full is decided inside the room's event, after the silent members are removed

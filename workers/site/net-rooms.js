@@ -31,7 +31,7 @@
 // a change that waits for its turn is one more deadline for the alarm. What was
 // written last is kept in the members' attachments, so a reload writes nothing.
 
-import { moduleFor, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING } from './net-modules.js';
+import { moduleFor, centre, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING } from './net-modules.js';
 import { Registry, rowFields } from './net-registry.js';
 
 export const RELAY_ADDR = 127;              // the relay itself, as a msg's "to" and "from"
@@ -47,6 +47,7 @@ const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most 
 const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
 const RTT_MAX_MS = 2000;                    // a longer round trip sample counts as this
 const DEFAULT_RTT_MS = 180;                 // a member without a round-trip sample: the default delay 3
+const REMOVED_SHOW_MS = 2000;               // a machine the host removed reads why for this long, then it is dropped
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
@@ -60,6 +61,7 @@ export function relaySettings(env) {
     gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
     list: s('RELAY_LIST_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
+    removed: s('RELAY_REMOVED_S', 600),
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
   return S;
@@ -77,10 +79,12 @@ const send = (ws, data) => { try { ws.send(typeof data === 'string' || data inst
 export function memberData(a, slot, order, now) {
   return {
     kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, game: a.game, code: a.code, create: !!a.create,
+    addr: a.addr ?? a.lim ?? null,              // the join limit's hash of its address (a removal blocks it)
     hello: false, version: 0, local: 1, scores: [0],
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
     keys: 0, lastSeen: now, lastKey: now,
     inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
+    space: false, armed: false, mark: null,     // the host's SPACE in the lobby, and its marker (hostKeys)
     highest: -1, lastInputAt: 0, nonzero: false,
   };
 }
@@ -103,6 +107,7 @@ export class Lasting {
     this.module = moduleFor(host.room.game);
     this.cache = new Map();                 // ws -> { ws, d (the attachment), saved (its JSON), want }
     this.dead = new Set();                  // sockets removed from the room (closed by the relay or by the peer)
+    this.closing = new Map();               // a machine the host removed -> when it is dropped
     this.markers = new Map();               // a gone entry's order -> its next marker frame
     this.hashes = new Map();                // frame -> { slot: hash }
     this.hashHigh = -1;
@@ -148,6 +153,8 @@ export class Lasting {
   byOrder(order) { return this.list.find((m) => m.d.order === order) ?? null; }
   entryOf(m) { return this.room.roster.find((e) => e.order === m.d.order) ?? null; }
   players() { return this.list.reduce((n, m) => n + (m.d.hello && !m.d.away ? m.d.local : 0), 0); }
+  /** the member m (the host) has marked for removal, while it is here */
+  marked(m) { return m.d.mark == null ? null : this.list.find((x) => x !== m && x.d.order === m.d.mark) ?? null; }
 
   /** the member's last sign of life: any message, or the IDLE the runtime answered */
   lastSeen(m) {
@@ -190,6 +197,7 @@ export class Lasting {
     if (this.closed) return;
     this.list = this.members();
     if (!this.reloaded) this.afterReload(now);
+    this.closeRemoved(now);
     this.silence(now, from);                     // first: a dead member must not count in what the event decides
     if (this.closed) return;
     try { fn(); } catch (err) { console.error('lasting room:', err?.stack ?? String(err)); }
@@ -251,6 +259,7 @@ export class Lasting {
       }
     }
     if (this.reg.pendingAt != null) ds.push(this.reg.pendingAt);   // a registry change waiting for its turn
+    for (const at of this.closing.values()) ds.push(at);           // a removed machine to drop
     if (!ds.length) return null;
     return Math.max(Math.min(...ds), now + ALARM_MIN_MS);
   }
@@ -428,16 +437,83 @@ export class Lasting {
       this.idleReset(now);
       d.away = false;
     }
-    if (d.inMatch || !edge) return;
-    if (r.state === LOBBY && m === this.host()) {
-      if (edge & (K_UP | K_DOWN)) r.listed = !r.listed;
-      if (edge & (K_LEFT | K_RIGHT)) r.mode ^= 1;
-      if (edge & K_SPACE && this.players() >= 2) this.startCountdown(now);
-    } else if (r.state === COUNTDOWN && edge & K_BREAK) {
+    if (d.inMatch) return;
+    if (r.state === LOBBY && m === this.host()) this.hostKeys(m, keys, prev, edge, now);
+    else if (r.state === COUNTDOWN && edge & K_BREAK) {
       if (m === this.host()) this.cancel(now, 'START CANCELLED');
       else if (d.eligible) d.sittingOut = !d.sittingOut;
     }
   }
+
+  /** The host's keys in the lobby. UP or DOWN: LISTED; LEFT or RIGHT: the mode. SPACE starts when it is
+   * let go. While SPACE is held, UP and DOWN move a marker over the other machines' rows instead, and
+   * LEFT or RIGHT removes the marked machine; SPACE let go then starts nothing. Only a SPACE pressed in
+   * this lobby counts (one held from a match, or across a BREAK, does not). */
+  hostKeys(m, keys, prev, edge, now) {
+    const d = m.d, r = this.room;
+    if (keys & K_BREAK) { Object.assign(d, { space: false, armed: false, mark: null }); return; }
+    if (edge & K_SPACE) Object.assign(d, { space: true, armed: true, mark: null });
+    if (keys & K_SPACE) {
+      if (!d.space) return;
+      const orders = this.list.filter((x) => x !== m).map((x) => x.d.order);
+      if (edge & (K_UP | K_DOWN) && orders.length) {
+        d.armed = false;
+        const at = orders.indexOf(d.mark), i = at >= 0 ? at : edge & K_DOWN ? -1 : 0;
+        d.mark = orders[(i + (edge & K_DOWN ? 1 : -1) + orders.length) % orders.length];
+      }
+      const x = this.marked(m);
+      if (edge & (K_LEFT | K_RIGHT) && x) {
+        d.mark = null;
+        this.evict(x, now);
+      }
+      return;
+    }
+    if (prev & K_SPACE && d.space) {           // SPACE let go
+      const start = d.armed;
+      Object.assign(d, { space: false, armed: false, mark: null });
+      if (start && this.players() >= 2) this.startCountdown(now);
+      return;
+    }
+    if (edge & (K_UP | K_DOWN)) r.listed = !r.listed;
+    if (edge & (K_LEFT | K_RIGHT)) r.mode ^= 1;
+  }
+
+  /** The host removes a machine, in the lobby: its screen says so for REMOVED_SHOW_MS, then it is dropped
+   * (the game shows ROOM CLOSED OR CONNECTION LOST); its address (the hash the join limit uses, IPv6 per
+   * /64) may not join this room again for RELAY_REMOVED_S: a block in the room's record, no D1. */
+  evict(x, now) {
+    const r = this.room;
+    if (!this.list.includes(x) || x === this.host() || r.state !== LOBBY) return;
+    const blocks = {};
+    for (const [k, t] of Object.entries(r.blocks ?? {})) if (t > now) blocks[k] = t;
+    if (x.d.addr) blocks[x.d.addr] = now + this.S.removed;
+    r.blocks = blocks;
+    if (x.d.hello && !x.d.inMatch) {           // (best effort: what the window takes; it is closed anyway)
+      x.want = x.d.rows.map((w) => w ?? ['', false]);
+      x.want.splice(5, 3, [centre('THE HOST REMOVED THIS MACHINE'), false], ['', false], ['', false]);
+      this.flush(x, now);
+    }
+    const slot = x.d.slot;
+    this.remove(x, now);                       // (its attachment says closed: no member after a reload)
+    try { x.ws.serializeAttachment({ kind: 'closed', closeAt: now + REMOVED_SHOW_MS, slot }); } catch { /* */ }
+    this.closing.set(x.ws, now + REMOVED_SHOW_MS);
+    this.h.tallyLater(['net-problem', 'removed by the host']);
+  }
+
+  /** the removed machines whose time to read is over: dropped, closed */
+  closeRemoved(now) {
+    for (const [ws, at] of this.closing) {
+      if (at > now) continue;
+      this.closing.delete(ws);
+      let slot = 0;
+      try { slot = ws.deserializeAttachment()?.slot ?? 0; } catch { /* */ }
+      send(ws, { op: 'dropped', slot, reason: 'removed' });
+      try { ws.close(1000, 'removed'); } catch { /* */ }
+    }
+  }
+
+  /** a join from an address the host removed within RELAY_REMOVED_S */
+  blocked(addr, now) { return !!addr && (this.room.blocks?.[addr] ?? 0) > now; }
 
   // ---- the window ----
   /** a relay message for the window. A member that does not acknowledge must not grow it without end:
@@ -799,6 +875,11 @@ export class Lasting {
     // the idle time is written at most once a minute: the members' last keys (and joins) are newer
     for (const m of this.list) this.room.idleFrom = Math.max(this.room.idleFrom, m.d.lastKey);
     for (const m of this.list) this.reg.restore(m.d.reg);      // what the registry has: no write for a reload
+    for (const ws of this.h.ctx.getWebSockets()) {             // removed machines still reading why
+      let a = null;
+      try { a = ws.deserializeAttachment(); } catch { /* */ }
+      if (a?.kind === 'closed' && a.closeAt) this.closing.set(ws, a.closeAt);
+    }
   }
 
   tick(now) {
