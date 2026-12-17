@@ -43,19 +43,25 @@ export function centre(s) {
 export const NAME_LEN = 8;
 const NAME = /^[A-Z0-9]+$/;
 
-const ALLOW = [...NAMES.allow].sort((x, y) => y.length - x.length);
+const leet = (s) => [...s].map((c) => NAMES.leet[c] ?? c).join('');
+const FORMS = [(s) => s, leet, (s) => leet(s).replace(/(.)\1+/g, '$1'), (s) => leet(s).replace(/(.)\1\1+/g, '$1')];
 
-/** the filter: a raw code as typed; else digits read as letters, an allowed word the name begins with
- * set aside (the longest), then any blocked stem in the rest, as it is or with runs of three or more of
- * a letter cut to one */
+function* at(s, w) { for (let i = s.indexOf(w); i >= 0; i = s.indexOf(w, i + 1)) yield i; }
+
+/** the filter: a raw code as typed is blocked. Then in each form of the name (as typed, the digits read
+ * as letters, and that with runs of 2+ and of 3+ of a letter cut to one) every blocked stem found must lie
+ * wholly inside an allowed word found there (the allowed words put in the same form), or it blocks */
 export function nameBlocked(name) {
   const n = name.toUpperCase();
   if (NAMES.raw.some((r) => n.includes(r))) return true;
-  let f = [...n].map((c) => NAMES.leet[c] ?? c).join('');
-  const a = ALLOW.find((w) => f.startsWith(w));
-  if (a) f = '.' + f.slice(a.length);
-  const runs = f.replace(/(.)\1\1+/g, '$1');
-  return NAMES.block.some((b) => f.includes(b) || runs.includes(b));
+  for (const form of FORMS) {
+    const f = form(n), spans = [];
+    for (const a of new Set(NAMES.allow.map(form))) for (const i of at(f, a)) spans.push([i, i + a.length]);
+    for (const b of NAMES.block) {
+      for (const i of at(f, b)) if (!spans.some(([s, e]) => s <= i && i + b.length <= e)) return true;
+    }
+  }
+  return false;
 }
 
 /** HELLO's name, checked: '' for none */
