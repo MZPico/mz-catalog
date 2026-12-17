@@ -61,7 +61,7 @@ export function relaySettings(env) {
     gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
     list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120),
-    permanentGrace: s('RELAY_PERMANENT_GRACE_S', 20), permanentHold: s('RELAY_PERMANENT_HOLD_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
+    permanentPenalty: s('RELAY_PERMANENT_REMOVE_PENALTY_S', 30), permanentHold: s('RELAY_PERMANENT_HOLD_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
     removed: s('RELAY_REMOVED_S', 60),
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
@@ -98,7 +98,7 @@ export function lastingRoom(room, mode, alias, taken, now) {
     state: LOBBY, mode, alias, taken, listed: true, note: null, idleFrom: now, warned: false,
     cdBegin: 0, cdDeadline: null, startBy: 0, seed: 0, roster: [], table: [0xFF, 0xFF, 0xFF, 0xFF], total: 0, delay: 3,
     seenFloor: now, lastInput: now, endBy: 0, startedAt: 0,
-    hostFrom: now, removedSince: false, firstJoin: null, passDue: null, reorder: {},   // (a permanent room's host pass)
+    hostUsed: 0, accAt: now, counting: false, passDue: null, reorder: {},   // (a permanent room's host time: passHost)
   });
 }
 
@@ -324,7 +324,6 @@ export class Lasting {
       const d = memberData(a, slot, this.nextOrder(now), now);
       try { ws.serializeAttachment(d); } catch { /* */ }
       const m = this.member(ws);
-      if (this.list.length) this.room.firstJoin ??= now;   // (a newcomer to a host: its grace, once a host time)
       this.list.push(m);
       send(ws, this.roomMsg(m));
       this.postMembers();
@@ -357,7 +356,7 @@ export class Lasting {
     this.list = this.list.filter((x) => x !== m);
     if (!this.list.length) return this.delete();
     if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
-    if (wasHost) Object.assign(this.room, { hostFrom: now, removedSince: false, passDue: null, firstJoin: null });   // the new host's time
+    if (wasHost) this.hostReset(now);          // the new host's time
     this.postMembers();
     this.idleReset(now);
   }
@@ -511,7 +510,7 @@ export class Lasting {
     for (const [k, t] of Object.entries(r.blocks ?? {})) if (t > now) blocks[k] = t;
     // (a member connected before the removal was deployed, or with no STATS_SALT, has no addr: no block)
     if (x.d.addr) blocks[x.d.addr] = now + this.S.removed;
-    r.removedSince = true;                     // (a permanent room's host that removes gives no newcomer grace)
+    r.hostUsed = (r.hostUsed ?? 0) + this.S.permanentPenalty;   // (a permanent room's host: each removal costs it time)
     r.blocks = blocks;
     if (x.d.hello && !x.d.inMatch) {           // (best effort: what the window takes; it is closed anyway)
       // only rows 5 to 7 go: rows never sent stay so (else they would fill the window first)
@@ -848,7 +847,7 @@ export class Lasting {
     }
     r.roster = [];
     r.startedAt = 0;
-    Object.assign(r, { hostFrom: now, removedSince: false, passDue: null, firstJoin: null });   // (a permanent room's host: from the match's end)
+    this.hostReset(now);                       // (a permanent room's host: its time afresh from the match's end)
     r.state = LOBBY;
     r.note = note;
     this.idleReset(now);
@@ -922,34 +921,54 @@ export class Lasting {
     if (r.state === LOBBY) {
       if (now - r.idleFrom >= S.idle) return this.closeRoom();
       r.warned = now - r.idleFrom >= S.idle - S.warn;
-      this.passHost(now);
+    }
+    if (r.permanent) {                         // the host time: what ran since the last event, then a pass (also
+      this.hostCount(now);                     // right after a join: a host that removes each joiner at once still
+      this.passHost(now);                      // meets them here)
     }
     this.refresh(now);
+    if (r.permanent && !this.closed) this.hostCount(now);   // (the state may have moved: a countdown's end)
+  }
+
+  /** a permanent room's host time starts afresh: at the room's making, a host change, a match's end */
+  hostReset(now) {
+    Object.assign(this.room, { hostUsed: 0, accAt: now, passDue: null });
+  }
+
+  /** the host time used so far: it runs only while 2 or more machines are in the lobby */
+  hostUsed(now) {
+    const r = this.room;
+    return (r.hostUsed ?? 0) + (r.counting ? now - (r.accAt ?? now) : 0);
+  }
+
+  /** at each event: whether the host time runs from now on. The record changes only when that does (a join
+   * or leave across 2 machines, a countdown, a match), not at every key: no write of its own per event */
+  hostCount(now) {
+    const r = this.room, want = !!r.permanent && r.state === LOBBY && this.list.length >= 2;
+    if (want === !!r.counting) return;
+    Object.assign(r, { hostUsed: this.hostUsed(now), accAt: now, counting: want });
   }
 
   /** When a permanent room's host passes the role on (passHost), if nothing else happens: null when it
    * cannot (not permanent, not the lobby, fewer than 2 machines) */
   passAt(now) {
     const r = this.room, S = this.S, host = this.host();
-    if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host) return null;
-    let t = (r.hostFrom ?? now) + S.permanentHost;
-    if (!r.removedSince && r.firstJoin != null) t = Math.max(t, r.firstJoin + S.permanentGrace);
+    if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host || !r.counting) return null;
+    let t = now + Math.max(0, S.permanentHost - this.hostUsed(now));
     if (r.passDue != null && host.d.space) t = Math.max(t, r.passDue + S.permanentHold);
     return t;
   }
 
   /** A permanent room's host passes the role on to the next in join order (and goes last itself, still a
-   * member) when it has started no match for RELAY_PERMANENT_HOST_S, counted from the room's making, its own
-   * becoming host or the last match's end only (joins, leaves and removals restart nothing), with 2 or more
-   * machines in the lobby; but not within RELAY_PERMANENT_GRACE_S of the first join since its time started
-   * (one grace: more joins do not extend it), unless it has removed a machine
-   * since its time started, and not while it holds SPACE (the chord), for RELAY_PERMANENT_HOLD_S at most from
-   * when the pass came due. As relay.py's pass_host. */
+   * member) when its time, RELAY_PERMANENT_HOST_S, is used up: counted only while 2 or more machines are in
+   * the lobby (not while it is alone, nor in a countdown or a match), from the room's making, its own becoming
+   * host or the last match's end; each machine it removes costs RELAY_PERMANENT_REMOVE_PENALTY_S of it. Not
+   * while it holds SPACE (the chord), for RELAY_PERMANENT_HOLD_S at most from when the pass came due. As
+   * relay.py's pass_host. */
   passHost(now) {
     const r = this.room, S = this.S, host = this.host();
     if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host) return;
-    if (now - (r.hostFrom ?? now) < S.permanentHost) return;
-    if (!r.removedSince && r.firstJoin != null && now - r.firstJoin < S.permanentGrace) return;
+    if (this.hostUsed(now) < S.permanentHost) return;
     if (r.passDue == null) r.passDue = now;
     if (host.d.space && now - r.passDue < S.permanentHold) return;
     Object.assign(host.d, { space: false, armed: false, mark: null });
@@ -958,7 +977,7 @@ export class Lasting {
     reorder[host.d.order] = this.nextOrder(now);
     r.reorder = reorder;
     this.list = [...this.list.filter((x) => x !== host), host];
-    Object.assign(r, { hostFrom: now, removedSince: false, passDue: null, firstJoin: null });
+    this.hostReset(now);
     r.note = `${this.host().d.name || 'MACHINE 1'} IS HOST NOW`;   // (the new host's row is 1, as relay.py says it)
   }
 
