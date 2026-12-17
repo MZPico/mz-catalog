@@ -845,9 +845,18 @@ export class Lasting {
       const seconds = Math.round((now - r.startedAt) / 1000);
       this.h.tallyLater(['net-seconds', r.game, seconds], ['net-seat-seconds', r.game, seconds * r.total], ['net-ends', how]);
     }
+    if (r.permanent) {
+      // a permanent room's host time starts afresh at a match's end, but not for a match the host gave up (it
+      // keeps the time used, as if the match had been a pause, and pays as for a removal), nor for one in
+      // which no other machine had a seat (the host alone, the others sitting out). As relay.py
+      const host = this.host();
+      const forfeit = !!host && r.roster.some((e) => e.forfeited && e.order === host.d.order);
+      const others = r.roster.some((e) => e.seated && (!host || e.order !== host.d.order));
+      if (forfeit) r.hostUsed = (r.hostUsed ?? 0) + this.S.permanentPenalty;
+      else if (others) this.hostReset(now);
+    }
     r.roster = [];
     r.startedAt = 0;
-    this.hostReset(now);                       // (a permanent room's host: its time afresh from the match's end)
     r.state = LOBBY;
     r.note = note;
     this.idleReset(now);
