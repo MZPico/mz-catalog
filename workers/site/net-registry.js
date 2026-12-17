@@ -179,6 +179,7 @@ export async function listedRooms(db, game, builds, now, perm = []) {
     ORDER BY created, code LIMIT ${LIST_LIMIT + perm.length}`;
   const { results } = await db.prepare(sql).bind(game, now - STALE_MS, ...(b ?? []), ...perm).all();
   const rows = results ?? [];
+  for (const r of rows) if (perm.includes(r.alias)) r.alias = null;   // (an alias from before a code became permanent)
   const first = perm.map((code) => rows.find((r) => r.code === code)
     ?? { code, alias: null, build: null, state: 'empty', machines: '', names: '', players: 0, mode: 0 });
   return [...first, ...rows.filter((r) => !perm.includes(r.code)
@@ -197,7 +198,8 @@ export function listRow(module, r) {
   if (r.state === 'empty') return clean(`${r.code}  EMPTY - JOIN TO HOST`).trimEnd();
   const names = rowNames(r);
   const machines = r.machines.split(' ').filter(Boolean).map((p, i) => names[i] || (MACHINE_SHORT[p] ?? 'OTHER')).join(' ');
-  return clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${r.state === 'playing' ? 'PLAY' : 'WAIT'}  ${machines}`).trimEnd();
+  const full = r.machines.split(' ').filter(Boolean).length >= SLOTS;   // (only a permanent room is listed full)
+  return clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${full ? 'FULL' : r.state === 'playing' ? 'PLAY' : 'WAIT'}  ${machines}`).trimEnd();
 }
 
 /** GET /net/rooms?game=<id>: the open rooms, for a web page (the title page's list); cached for 10 s per

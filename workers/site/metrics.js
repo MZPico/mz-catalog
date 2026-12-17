@@ -27,9 +27,9 @@ const nothing = () => new Response(null, { status: 204 });
 
 /** Anything that announces itself as automated. Headless renderers (Googlebot's
  * among them) run our JavaScript, so the page's own "I am a browser" is not enough. */
-// `bot` only as a crawler names itself (Googlebot/2.1, bingbot/2.0, DuckDuckBot-Https, PetalBot;+...), not inside
-// a phone's name (CUBOT NOTE 20 Build/...)
-export const BOT_UA = /bot(?:[\/\-_;)+]|$)|crawl|spider|slurp|headless|lighthouse|google|inspectiontool|preview|facebookexternalhit|embedly|python|curl|wget|httpclient|java\/|go-http|axios|node-fetch|scrapy|phantom|puppeteer|playwright|scanner|l9scan|leakix|nuclei|zgrab|masscan|censys|internetmeasurement|expanse|paloalto|elevenlabs|deepseek|xai-|vertexbot|amzn-|netapi|astrion|okhttp|libwww|perl|ruby|dart\/|guzzle|postman|insomnia|apachebench|wpscan/i;
+// `bot` only as a crawler names itself (Googlebot/2.1, bingbot/2.0, PetalBot;+..., DuckDuckBot-Https, Slackbot-...),
+// never inside a phone's name (CUBOT NOTE 20, CUBOT_POWER Build/..., CUBOT-KINGKONG, ...; Cubot))
+export const BOT_UA = /[a-z0-9]bot\/|bot[;+]|duckduckbot|slackbot|crawl|spider|slurp|headless|lighthouse|google|inspectiontool|preview|facebookexternalhit|embedly|python|curl|wget|httpclient|java\/|go-http|axios|node-fetch|scrapy|phantom|puppeteer|playwright|scanner|l9scan|leakix|nuclei|zgrab|masscan|censys|internetmeasurement|expanse|paloalto|elevenlabs|deepseek|xai-|vertexbot|amzn-|netapi|astrion|okhttp|libwww|perl|ruby|dart\/|guzzle|postman|insomnia|apachebench|wpscan/i;
 export const isBot = (request) => BOT_UA.test(request.headers.get('User-Agent') ?? '') || !request.headers.get('User-Agent');
 
 const EVENTS = new Set(['save', 'load', 'continue', 'autosave', 'import', 'export', 'gamepad', 'touch', 'fullscreen', 'tape-audio', 'tool-mzf', 'tool-text']);

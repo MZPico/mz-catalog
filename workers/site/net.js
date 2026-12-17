@@ -180,6 +180,7 @@ export class NetRoom {
     if (this.limits) return;                   // after a load: the blocks still running
     this.limits = new Map();
     this.blocks = new Map();
+    if (!(await this.ctx.storage.get('limiter'))) await this.ctx.storage.put('limiter', 1);   // (the alarm knows it by this)
     const now = Date.now(), gone = [];
     for (const [k, until] of await this.ctx.storage.list({ prefix: 'b:' })) {
       if (until > now) this.blocks.set(k.slice(2), until); else gone.push(k);
@@ -310,6 +311,9 @@ export class NetRoom {
     const addr = list ? null : await limitKey(request, this.env);
     const lim = create ? addr : null;
     // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
+    // a permanent room left with no sockets (a deploy drops them without the close handlers) is deleted
+    // first, else its stale record (an old build, a match) would greet the next joiner
+    if (perm) await this.alive();
     if (!create && !list && !perm && !(await this.alive())) return new Response('room unknown', { status: 404 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -333,7 +337,16 @@ export class NetRoom {
       // Tests only (wrangler dev --var RELAY_TEST_EVICT:1): forget everything in memory, as an eviction
       // does; the next event reloads the room from storage and the members from their attachments.
       this.room = undefined; this.lasting = null; this.viewers = null; this.inputs.clear(); this.hashes.clear();
-      return send(ws, { op: 'test-evicted' });
+      let name = null;
+      try { name = this.ctx.id?.name ?? null; } catch { /* */ }
+      return send(ws, { op: 'test-evicted', name });
+    }
+    if (msg.op === 'test-orphan' && this.env.RELAY_TEST_EVICT === '1') {
+      // Tests only: as a deploy, the sockets that close from now on run no close handler, and memory is
+      // forgotten; the stored record stays as it is
+      this.room = undefined; this.lasting = null; this.viewers = null; this.inputs.clear(); this.hashes.clear();
+      this.orphan = true;
+      return send(ws, { op: 'test-orphaned' });
     }
     await this.load();
     const op = msg.op;
@@ -560,6 +573,7 @@ export class NetRoom {
       if (code === 1000 || (code >= 3000 && code <= 4999)) ws.close(code, reason);
       else ws.close();
     } catch { /* already closed */ }
+    if (this.orphan && this.env.RELAY_TEST_EVICT === '1') { this.orphan = false; return; }   // (test-orphan)
     await this.gone(ws, [1000, 1001, 1005].includes(code));
   }
   async webSocketError(ws) { await this.gone(ws, false); }
@@ -581,7 +595,8 @@ export class NetRoom {
   }
 
   async alarm() {
-    if (this.isLimiter()) {                    // the limiter: forget what is past the window
+    // the limiter: by its name where the runtime gives it, else by the key its first op wrote
+    if (this.isLimiter() || (await this.ctx.storage.get('limiter'))) {   // forget what is past the window
       this.limitAlarm = null;
       await this.loadLimits();
       this.sweepLimits(Date.now());
@@ -589,6 +604,7 @@ export class NetRoom {
       return;
     }
     await this.load();
+    if (!this.room) { await this.ctx.storage.deleteAlarm(); return; }   // no record: nothing here to delete
     if (this.viewers) return this.viewers.alarm(Date.now());
     if (this.lasting) return this.lasting.alarm(Date.now());
     if (this.room?.running) await this.endGame('timed out');

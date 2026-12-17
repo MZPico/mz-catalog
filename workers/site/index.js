@@ -221,7 +221,7 @@ export default {
         // empty numbers without a query.
         if (isBot(request)) {
           return json(slug ? { slug, plays: 0, votes: 0, avg: 0, mine: 0 } : { titles: {} },
-            { headers: { 'Cache-Control': 'public, max-age=3600' } });
+            { headers: { 'Cache-Control': 'private, max-age=3600' } });   // (no shared cache: a person mistaken for a robot)
         }
         if (!slug) return statsForAll(env, ctx, request);
         const voter = request.headers.get('X-MZ-Voter');

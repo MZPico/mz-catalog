@@ -307,9 +307,11 @@ const breadcrumbLd = {
         cell(tr, r.machines.length ? who(r, 0) : '—');
         const others = cell(tr);
         r.machines.slice(1).forEach((_, i) => { if (i) others.append(', '); others.append(who(r, i + 1)); });
-        cell(tr, r.state === 'empty' ? L.empty : r.state === 'playing' ? L.playing : L.waiting);
+        const full = r.machines.length >= 4;          // (only a permanent room is listed full)
+        cell(tr, r.state === 'empty' ? L.empty : full ? L.full : r.state === 'playing' ? L.playing : L.waiting);
         const act = cell(tr);
-        if ((r.build === build || r.build == null) && /^[A-Z]{4}$/.test(r.code)) {   // (null: an empty permanent room)
+        if (full) { /* no Join: a fifth machine is refused */ }
+        else if ((r.build === build || r.build == null) && /^[A-Z]{4}$/.test(r.code)) {   // (null: an empty permanent room)
           const a = document.createElement('a');
           a.className = 'btn primary';
           a.href = `${play}?join=${r.code}`;
