@@ -1,5 +1,8 @@
 User-agent: *
 Allow: /
 Disallow: /net/
+# a Join link of the open rooms: a person's click on the game page joins, never a crawler
+Disallow: /bombernet/?join=
+Disallow: /*?join=
 
 Sitemap: https://mzpico.com/sitemap.xml
