@@ -61,7 +61,7 @@ export function relaySettings(env) {
     gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
     list: s('RELAY_LIST_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
-    removed: s('RELAY_REMOVED_S', 600),
+    removed: s('RELAY_REMOVED_S', 60),
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
   return S;
