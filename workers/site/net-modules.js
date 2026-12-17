@@ -70,6 +70,17 @@ export function helloName(b) {
   return name && NAME.test(name) && !nameBlocked(name) ? name : '';
 }
 
+/** the list room's second line: the members two spaces apart, as many whole ones as fit in 30 columns,
+ * and `n MORE` for the rest (`  ABCDEFGH MZ800  2 MORE`; the ports draw no `+`); relay.py's members_line */
+export function membersLine(members) {
+  const ms = members.map((x) => clean(x).trim());
+  for (let k = ms.length; k >= 0; k--) {
+    const line = '  ' + [...ms.slice(0, k), ...(k < ms.length ? [`${ms.length - k} MORE`] : [])].join('  ');
+    if (line.length <= COLS) return line.trimEnd();
+  }
+  return '';
+}
+
 export function leftRight(a, b) {
   a = clean(a).trimEnd(); b = clean(b).trim();
   a = a.slice(0, Math.max(0, COLS - b.length - 1));

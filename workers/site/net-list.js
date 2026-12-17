@@ -20,8 +20,9 @@ import { relaySettings, toHex, fromHex, RELAY_ADDR } from './net-rooms.js';
 
 export const LIST_CODE = 'LIST';
 const PER_PAGE = 3;                         // rooms a page: two lines each
-const WINDOW = 4, OUTBOX_MAX = 8;
-const LIST_MAX = 24;                        // rooms a viewer can page through (8 pages): its attachment stays small (2 KB)
+export const WINDOW = 4, OUTBOX_MAX = 8;
+export const LIST_MAX = 48;                 // rooms a viewer can page through (16 pages): its attachment, which holds
+                                            // only their codes, stays under 2 KB (scripts/net-list-size.mjs)
 const HELLO_FRESH_MS = 1000;                // a HELLO reads the registry unless the last read is this fresh
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_GO = 0x03;
@@ -31,6 +32,15 @@ const LOBBY_VERSION = 1;
 
 const send = (ws, data) => { try { ws.send(typeof data === 'string' ? data : JSON.stringify(data)); } catch { /* closing */ } };
 const int = (v, d) => { const n = Math.trunc(Number(v ?? d)); return Number.isFinite(n) ? n : d; };
+
+/** A fresh viewer's attachment (kind 'V'); `a` is the socket's handshake attachment. */
+export function viewerData(a, build, now) {
+  return {
+    kind: 'V', game: a.game, build, platform: a.platform, bin: !!a.bin,
+    hello: false, version: 0, local: 1, sent: 0, acked: 0, nops: 4, outbox: [], rows: Array(ROWS).fill(null),
+    keys: 0, lastSeen: now, lastKey: now, snap: [], snapAt: 0, sel: 0, go: false, quiet: false,
+  };
+}
 
 export class ListRoom {
   constructor(host) {
@@ -49,6 +59,7 @@ export class ListRoom {
       let d = null;
       try { d = ws.deserializeAttachment(); } catch { /* */ }
       if (!d || d.kind !== 'V') return null;
+      d.snap = (d.snap ?? []).map((x) => (Array.isArray(x) ? x[0] : x));   // (codes; before, [code, lines])
       v = { ws, d, saved: JSON.stringify(d), want: null };
       this.cache.set(ws, v);
     }
@@ -69,11 +80,7 @@ export class ListRoom {
 
   /** a join to LIST, any build: the viewer's own view, filtered by its build */
   async join(ws, a, build, now) {
-    const d = {
-      kind: 'V', game: a.game, build, platform: a.platform, bin: !!a.bin,
-      hello: false, version: 0, local: 1, sent: 0, acked: 0, nops: 4, outbox: [], rows: Array(ROWS).fill(null),
-      keys: 0, lastSeen: now, lastKey: now, snap: [], snapAt: 0, sel: 0, go: false, quiet: false,
-    };
+    const d = viewerData(a, build, now);
     try { ws.serializeAttachment(d); } catch { /* */ }
     send(ws, { op: 'room', code: LIST_CODE, slot: 0, slots: SLOTS, bytes: 4, settings: '' });
     await this.arm(now);
@@ -113,7 +120,15 @@ export class ListRoom {
             d.version = Math.min(b[1], LOBBY_VERSION);
             d.local = Math.min(Math.max(b[2], 1), 3);
             this.read(v, now);
-          } else if (b[0] === UP_KEYS && b.length >= 3) this.onKeys(v, b[1], b[2], now);
+          } else if (b[0] === UP_KEYS && b.length >= 3) {
+            if (!this.data.has(d.build) && !v.loading) {   // (woken: the lines are read again, the snap kept by code)
+              v.loading = true;
+              await this.fetch([d.build], now, HELLO_FRESH_MS);
+              v.loading = false;
+              if (this.data.has(d.build)) this.read(v, now);
+            }
+            this.onKeys(v, b[1], b[2], now);
+          }
         }
       }
     } else if (op === 'ping') send(ws, { op: 'pong', t: msg.t });
@@ -145,16 +160,19 @@ export class ListRoom {
   /** what the viewer's list shows, from the latest read; the highlight stays on its room */
   read(v, now) {
     const d = v.d;
-    const keep = d.snap[d.sel]?.[0] ?? null;
-    d.snap = (this.data.get(d.build)?.rooms ?? []).slice(0, LIST_MAX);
+    const keep = d.snap[d.sel] ?? null;
+    d.snap = (this.data.get(d.build)?.rooms ?? []).slice(0, LIST_MAX).map(([c]) => c);   // codes only: the lines are in this.data
     d.snapAt = now;
-    const i = d.snap.findIndex(([c]) => c === keep);
+    const i = d.snap.indexOf(keep);
     if (i >= 0) d.sel = i;
     d.sel = Math.min(d.sel, Math.max(0, d.snap.length - 1));
   }
 
+  /** the viewer's 8 rows, or null while its build's lines are not read (after a wake): nothing is redrawn */
   rows(v) {
-    const d = v.d, n = d.snap.length;
+    const d = v.d, n = d.snap.length, data = this.data.get(d.build);
+    if (!data) return null;
+    const lines = new Map(data.rooms);
     const pages = Math.max(1, Math.ceil(n / PER_PAGE)), page = Math.floor(d.sel / PER_PAGE);
     const R = Array.from({ length: ROWS }, () => ['', false]);
     R[0] = [leftRight('OPEN ROOMS', `PAGE ${page + 1} OF ${pages}`), false];
@@ -162,7 +180,7 @@ export class ListRoom {
     for (let i = 0; i < PER_PAGE; i++) {
       const k = page * PER_PAGE + i;
       if (k >= n) continue;                  // both lines of the chosen room highlighted
-      const [l1, l2] = Array.isArray(d.snap[k][1]) ? d.snap[k][1] : [d.snap[k][1], ''];   // (a one-line snap from before)
+      const [l1, l2] = lines.get(d.snap[k]) ?? [d.snap[k], ''];   // (a room gone from the read: its code alone)
       R[1 + 2 * i] = [l1, k === d.sel];
       R[2 + 2 * i] = [l2, k === d.sel];
     }
@@ -187,7 +205,7 @@ export class ListRoom {
     if (edge & K_RIGHT && (Math.floor(d.sel / PER_PAGE) + 1) * PER_PAGE < n) d.sel = (Math.floor(d.sel / PER_PAGE) + 1) * PER_PAGE;
     if (edge & K_SPACE && n) {
       d.go = true;
-      d.outbox.push([toHex([DN_GO]) + toHex(new TextEncoder().encode(d.snap[d.sel][0])), 'go']);
+      d.outbox.push([toHex([DN_GO]) + toHex(new TextEncoder().encode(d.snap[d.sel])), 'go']);
       if (d.outbox.length > OUTBOX_MAX) d.outbox.splice(0, d.outbox.length - OUTBOX_MAX);
     }
   }

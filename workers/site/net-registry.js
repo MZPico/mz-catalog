@@ -22,7 +22,7 @@
 //    memory of one Durable Object, the limiter (net.js): no D1, no storage row,
 //    one request per join or claim; a soft limit.
 
-import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, permanentCodes, permanentBuild, clean } from './net-modules.js';
+import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, permanentCodes, permanentBuild, clean, membersLine } from './net-modules.js';
 
 export const STALE_MS = 11 * 60 * 1000;     // a row not updated for this long is ignored (its room died unseen)
 const REFRESH_MS = 5 * 60 * 1000;           // a room rewrites its row on a wake when it is this old
@@ -194,15 +194,14 @@ export function rowNames(r) {
 }
 
 /** a room's two lines in the list room: the room (`ANNA  DM  2P  WAIT`), then its members, each by its
- * name and machine or the machine alone (`  ANNA ZX48  BOB MZ800  CPC`), cut at 30 columns; an empty
+ * name and machine or the machine alone (`  ANNA ZX48  BOB MZ800  CPC`, net-modules.js membersLine); an empty
  * permanent room `PLAY  EMPTY` and `  JOIN TO HOST` */
 export function listRow(module, r) {
   if (r.state === 'empty') return [clean(`${r.code}  EMPTY`).trimEnd(), '  JOIN TO HOST'];
   const names = rowNames(r), ms = r.machines.split(' ').filter(Boolean);
   const full = ms.length >= SLOTS;           // (only a permanent room is listed full)
-  const members = ms.map((p, i) => (names[i] ? `${names[i]} ` : '') + (MACHINE_SHORT[p] ?? 'OTHER')).join('  ');
   return [clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${full ? 'FULL' : r.state === 'playing' ? 'PLAY' : 'WAIT'}`).trimEnd(),
-    clean(`  ${members}`).trimEnd()];
+    membersLine(ms.map((p, i) => (names[i] ? `${names[i]} ` : '') + (MACHINE_SHORT[p] ?? 'OTHER')))];
 }
 
 /** GET /net/rooms?game=<id>: the open rooms, for a web page (the title page's list); cached for 10 s per
