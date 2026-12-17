@@ -928,3 +928,14 @@ body.pseudo-fs-on { overflow: hidden; }
 .snd-grille { display: block; height: 100%; background-color: #b5af9c; background-image: repeating-linear-gradient(#5f5a4e 0 1px, transparent 1px 0.3rem), repeating-linear-gradient(90deg, #5f5a4e 0 1px, transparent 1px 0.3rem); border: 1px solid #8f897a; }
 .snd-chip { width: 1.7rem; height: 2.4rem; padding: 0; cursor: pointer; border: 1px solid #0c0e10; border-radius: 1px; color: #cfd3d8; font-family: var(--mono); font-size: 0.42rem; line-height: 1.2; background: repeating-linear-gradient(#c9c2ab 0 0.08rem, transparent 0.08rem 0.22rem) left / 0.12rem 100% no-repeat, repeating-linear-gradient(#c9c2ab 0 0.08rem, transparent 0.08rem 0.22rem) right / 0.12rem 100% no-repeat, linear-gradient(90deg, #1b1e21, #2b2f33); }
 .snd-chip.off { filter: grayscale(0.9) brightness(0.6); opacity: 0.55; }
+
+/* ---- The open rooms (BomberNet's title page): the relay's list, filled in by the page ---- */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.rooms { margin: 1.6rem 0; }
+.rooms-intro { color: var(--muted); max-width: 70ch; }
+.rooms-table[hidden] { display: none; }
+.rooms-table td { vertical-align: middle; }
+.rooms-table td .mono { font-family: var(--mono); font-weight: 600; letter-spacing: 0.08em; }
+.rooms-table .btn { padding: 0.25rem 0.8rem; font-size: 0.85rem; }
+.rooms-status { margin-top: 0.6rem; }
+.rooms-status .btn { margin-left: 0.4rem; padding: 0.2rem 0.7rem; font-size: 0.85rem; }

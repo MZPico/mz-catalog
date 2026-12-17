@@ -1,6 +1,7 @@
 title: "BomberNet"
 web: true
 network: true
+rooms: { game: 16974, build: 2048 }   # the relay's open rooms on the title page; build = the browser build's BUILD_ID (0x0800)
 version: "0.3.1"
 release: https://github.com/MZPico/BomberNet/releases/tag/v0.3.1
 play: /bombernet/                       # the game compiled to WebAssembly (BomberNet c/platform/web), not the emulated MZ-800

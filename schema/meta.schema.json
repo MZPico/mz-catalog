@@ -237,6 +237,16 @@
       "type": "boolean",
       "description": "Plays over the internet (MZPico NET relay): shown as a badge on the site."
     },
+    "rooms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["game", "build"],
+      "properties": {
+        "game": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The relay's game id (BomberNet: 16974, 0x424E)." },
+        "build": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The browser build's BUILD_ID: only rooms of this build get a Join button. Update it with the play: build." }
+      },
+      "description": "The title page lists the relay's open lasting rooms of this game (GET /net/rooms), with a Join button into the play: page (?join=CODE)."
+    },
     "saves": {
       "type": "boolean",
       "description": "The play page's saved positions (machine snapshots in the browser: Save/Load, automatic saving, .mzs export/import, the title page's Continue). false = none for this title; absent = offered. The program's own saving (to its disk or tape) is not affected."

@@ -82,6 +82,7 @@ const titles = defineCollection({
     controls: z.string().optional(),
     web: z.boolean().optional(),
     network: z.boolean().optional(),          // plays over the internet (badge)
+    rooms: z.object({ game: z.number().int(), build: z.number().int() }).optional(),   // the open rooms list (GET /net/rooms)
     saves: z.boolean().optional(),            // false = no saved positions on the play page
     // the browser emulator's machine for this title (play page only; site/src/lib/mz/machine.ts titleMachine)
     hardware: z

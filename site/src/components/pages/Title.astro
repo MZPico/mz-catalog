@@ -154,6 +154,24 @@ const breadcrumbLd = {
       </ul>
     )}
 
+    {d.rooms && d.play && (
+      <section class="rooms" id="rooms" data-pagefind-ignore data-game={d.rooms.game} data-build={d.rooms.build} data-play={d.play}
+        data-i18n={JSON.stringify(t.rooms)}>
+        <h2>{t.rooms.heading}</h2>
+        <p class="rooms-intro">{t.rooms.intro}</p>
+        <div class="table-wrap">
+          <table class="files rooms-table" hidden>
+            <caption class="sr-only">{t.rooms.heading}</caption>
+            <thead>
+              <tr><th scope="col">{t.rooms.room}</th><th scope="col">{t.rooms.mode}</th><th scope="col">{t.rooms.players}</th><th scope="col">{t.rooms.host}</th><th scope="col">{t.rooms.others}</th><th scope="col">{t.rooms.state}</th><th scope="col"><span class="sr-only">{t.rooms.action}</span></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="rooms-status meta" role="status" aria-live="polite">{t.rooms.loading}</p>
+      </section>
+    )}
+
     {paragraphs.length > 0 ? (
       <section class="prose">
         <h2>{t.title.aboutGame}</h2>
@@ -246,6 +264,104 @@ const breadcrumbLd = {
 </Base>
 
 <script>
+  // The open rooms (BomberNet, meta.yaml `rooms:`): the relay's listed lasting rooms, GET /net/rooms
+  // (cached 10 s at the edge). Refreshed every 15 s, only while the tab is visible, the list is on
+  // screen, and someone was at the page in the last 10 minutes (each fetch is a Worker request on the
+  // free plan). Names and codes go in as text, never as HTML.
+  const roomsBox = document.querySelector<HTMLElement>('section.rooms');
+  if (roomsBox) {
+    const L = JSON.parse(roomsBox.dataset.i18n!);
+    const game = Number(roomsBox.dataset.game), build = Number(roomsBox.dataset.build), play = roomsBox.dataset.play!;
+    const table = roomsBox.querySelector<HTMLTableElement>('.rooms-table')!;
+    const body = table.tBodies[0];
+    const status = roomsBox.querySelector<HTMLElement>('.rooms-status')!;
+    const MACHINE: Record<string, string> = {
+      'mz-800': 'MZ-800', 'mz-800-emulator': `MZ-800 (${L.emulator})`, 'zx-spectrum-48k': 'ZX Spectrum 48K',
+      'element-zx-128k': 'ZX Spectrum 128K', 'zx-spectrum-next': 'ZX Spectrum Next', 'amstrad-cpc': 'Amstrad CPC',
+      'atari-xl': 'Atari XL/XE', c64: 'Commodore 64', amiga: 'Amiga', 'atari-st': 'Atari ST', 'pc-dos': 'PC (DOS)',
+      browser: 'Browser',
+    };
+    const machine = (id: string) => MACHINE[id] ?? L.other;
+    type Room = { code: string; mode: string; players: number; machines: string[]; names?: string[]; state: string; build: number };
+    const who = (r: Room, i: number) => {
+      const name = r.names?.[i] ?? '', m = machine(r.machines[i]);
+      const span = document.createElement('span');
+      span.textContent = name || m;
+      if (name) span.title = m;
+      return span;
+    };
+    const cell = (tr: HTMLTableRowElement, ...content: (string | Node)[]) => {
+      const td = tr.insertCell();
+      for (const c of content) td.append(c);
+      return td;
+    };
+    const show = (rooms: Room[]) => {
+      body.replaceChildren();
+      for (const r of rooms) {
+        const tr = body.insertRow();
+        const code = document.createElement('span');
+        code.className = 'mono'; code.textContent = r.code;
+        cell(tr, code);
+        cell(tr, r.mode === 'DM' ? L.dm : r.mode === 'CO' ? L.coop : r.mode);
+        cell(tr, String(r.players));
+        cell(tr, r.machines.length ? who(r, 0) : '');
+        const others = cell(tr);
+        r.machines.slice(1).forEach((_, i) => { if (i) others.append(', '); others.append(who(r, i + 1)); });
+        cell(tr, r.state === 'playing' ? L.playing : L.waiting);
+        const act = cell(tr);
+        if (r.build === build && /^[A-Z]{4}$/.test(r.code)) {
+          const a = document.createElement('a');
+          a.className = 'btn primary';
+          a.href = `${play}?join=${r.code}`;
+          a.textContent = L.join;
+          a.setAttribute('aria-label', L.joinLabel.replace('{code}', r.code));
+          act.append(a);
+        } else act.append(Object.assign(document.createElement('span'), { className: 'meta', textContent: L.otherVersion }));
+      }
+      table.hidden = !rooms.length;
+    };
+    const IDLE_MS = 10 * 60 * 1000, EVERY_MS = 15000;
+    let lastInput = Date.now(), inView = false, timer = 0, busy = false;
+    const active = () => document.visibilityState === 'visible' && inView && Date.now() - lastInput < IDLE_MS;
+    const load = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const res = await fetch(`/net/rooms?game=${game}`);
+        if (!res.ok) throw new Error(String(res.status));
+        const j = await res.json();
+        const rooms: Room[] = Array.isArray(j.rooms) ? j.rooms : [];
+        show(rooms);
+        const time = new Date().toLocaleTimeString(document.documentElement.lang || undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        status.textContent = (rooms.length ? '' : L.none + ' ') + L.updated.replace('{time}', time);
+      } catch {
+        status.textContent = L.error;
+      } finally { busy = false; }
+    };
+    const pausedNote = () => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: L.refresh });
+      b.addEventListener('click', () => { lastInput = Date.now(); schedule(); });
+      status.replaceChildren(L.paused + ' ', b);
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!active()) {
+        if (inView && document.visibilityState === 'visible') pausedNote();
+        return;
+      }
+      load();
+      timer = window.setTimeout(schedule, EVERY_MS);
+    };
+    const poke = () => { const was = Date.now() - lastInput >= IDLE_MS; lastInput = Date.now(); if (was) schedule(); };
+    for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll']) addEventListener(ev, poke, { passive: true });
+    document.addEventListener('visibilitychange', schedule);
+    new IntersectionObserver((es) => {
+      const was = inView;
+      inView = es.some((e) => e.isIntersecting);
+      if (inView !== was) schedule();
+    }).observe(roomsBox);
+  }
+
   // Continue where you left off: a saved position for this title in this
   // browser (see lib/saves.ts) turns into a button next to Play.
   import { savesFor, ago } from '../../lib/saves';
