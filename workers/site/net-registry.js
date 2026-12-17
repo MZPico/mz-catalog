@@ -215,8 +215,11 @@ export async function netRooms(request, env, ctx, bot = false) {
   }
   if (!env.STATS) return new Response('{"error":"registry not bound"}', { status: 503, headers });
   const key = new Request(new URL(`/net/rooms?game=${game}`, request.url), { method: 'GET' });
+  // the browser gets no-store: the edge cache (caches.default, 10 s) is ours, and the zone's Browser Cache
+  // TTL would otherwise turn a cached answer's max-age=10 into hours in the browser (a list frozen in it)
+  const toBrowser = (r) => { const o = new Response(r.body, r); o.headers.set('Cache-Control', 'no-store'); return o; };
   const hit = await caches.default.match(key);
-  if (hit) return hit;
+  if (hit) return toBrowser(hit);
   const module = moduleFor(game);
   let rooms;
   try {
@@ -229,7 +232,7 @@ export async function netRooms(request, env, ctx, bot = false) {
   }
   const res = new Response(JSON.stringify({ game, rooms }), { headers: { ...headers, 'Cache-Control': 'public, max-age=10' } });
   ctx?.waitUntil?.(caches.default.put(key, res.clone()));
-  return res;
+  return toBrowser(res);
 }
 
 // ---- the failed-join limit ----
