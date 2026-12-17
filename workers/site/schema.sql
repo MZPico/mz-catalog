@@ -85,8 +85,9 @@ END;
 
 -- The relay's registry of lasting rooms (net-registry.js; BomberNet's
 -- docs/rooms-design.md, "The registry"): what the list room and GET /net/rooms
--- show, and the host-chosen codes (aliases). Nothing that identifies a person:
--- no addresses, no names. A room upserts its row on events (at most a few a
+-- show, and the host-chosen codes (aliases). No addresses; `names` holds the
+-- names the players chose for themselves (unverified, filtered by the relay:
+-- net-modules.js helloName), shown in the lists. A room upserts its row on events (at most a few a
 -- minute) and deletes it when it closes; rows not updated for 11 minutes are
 -- ignored, and the daily cron deletes them.
 CREATE TABLE IF NOT EXISTS net_rooms (
@@ -97,6 +98,8 @@ CREATE TABLE IF NOT EXISTS net_rooms (
   state    TEXT    NOT NULL,    -- lobby | playing
   host     TEXT    NOT NULL,    -- the host's machine (platform id)
   machines TEXT    NOT NULL,    -- the platform ids, in join order, space-separated
+  names    TEXT    NOT NULL DEFAULT '',   -- the players' names, in join order, comma-separated, '' for none
+                                -- (added after staging had the table: ALTER TABLE net_rooms ADD COLUMN names TEXT NOT NULL DEFAULT '')
   players  INTEGER NOT NULL,
   listed   INTEGER NOT NULL,
   mode     INTEGER NOT NULL,    -- the game's mode (BomberNet: 0 co-op, 1 deathmatch)

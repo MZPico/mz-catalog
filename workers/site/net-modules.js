@@ -3,6 +3,8 @@
 // game; BomberNet (game id 0x424E) adds its modes, its END and AWAY.
 // The reference is BomberNet's relay/relay.py (GameModule, BomberNet).
 
+import NAMES from './net-names.json' with { type: 'json' };
+
 export const ROWS = 8, COLS = 30, SLOTS = 4;
 export const DN_SETUP = 0x02;
 export const LOBBY = 'lobby', COUNTDOWN = 'countdown', STARTING = 'starting', RUNNING = 'running', ENDING = 'ending';
@@ -32,6 +34,31 @@ export function clean(s) {
 export function centre(s) {
   s = clean(s).trim();
   return (' '.repeat(Math.floor((COLS - s.length) / 2)) + s).trimEnd();
+}
+
+// ---- the players' names (BomberNet/docs/rooms-design.md, "Names"; relay.py's hello_name) ----
+// HELLO's bytes 8..15: up to 8 characters, A-Z and 0-9, ending at the first 0 or '-'. Anything else
+// in them, or a name the filter blocks (net-names.json, BomberNet's relay/names.json, best effort),
+// is no name: the row shows the machine.
+export const NAME_LEN = 8;
+const NAME = /^[A-Z0-9]+$/;
+
+/** the filter: digits read as letters, the allowed words struck out, then any blocked stem in what
+ * is left, as it is or with runs of a letter cut to one */
+export function nameBlocked(name) {
+  let f = [...name.toUpperCase()].map((c) => NAMES.leet[c] ?? c).join('');
+  for (const a of NAMES.allow) f = f.split(a).join('.');
+  const runs = [...f].filter((c, i) => i === 0 || c !== f[i - 1]).join('');
+  return NAMES.block.some((b) => f.includes(b) || runs.includes(b));
+}
+
+/** HELLO's name, checked: '' for none */
+export function helloName(b) {
+  let raw = [...b.slice(8, 8 + NAME_LEN)];
+  const end = raw.findIndex((c) => c === 0 || c === 0x2D);
+  if (end >= 0) raw = raw.slice(0, end);
+  const name = String.fromCharCode(...raw);
+  return name && NAME.test(name) && !nameBlocked(name) ? name : '';
 }
 
 export function leftRight(a, b) {
@@ -94,8 +121,10 @@ export class GameModule {
     return R;
   }
 
+  /** `1 MZ-800`, or with a name `1 ANNA     MZ800`; then the score or the state on the right (or `right`) */
   memberRow(room, i, x, right = null) {
-    const r = room.room, d = x.d, name = MACHINES[d.platform] ?? 'MACHINE', e = room.entryOf(x);
+    const r = room.room, d = x.d, e = room.entryOf(x);
+    const name = d.name ? `${d.name.padEnd(NAME_LEN)} ${MACHINE_SHORT[d.platform] ?? 'OTHER'}` : MACHINES[d.platform] ?? 'MACHINE';
     if (right != null) { /* given */ }
     else if (d.away) right = 'AWAY';
     else if (PLAYING.has(r.state) && d.inMatch) right = 'PLAYING';
@@ -138,7 +167,9 @@ export class BomberNet extends GameModule {
       if (!winner) return 'MATCH OVER';
       const [i, e, local] = winner, m = room.byOrder(e.order);
       if (m && local < m.d.scores.length) m.d.scores[local] += 1;
-      return `PLAYER ${i + 1} WINS THE MATCH`;
+      // its name when it has one (and still is here); a machine of two or three players: the name and the player at it
+      const who = m?.d.name ? (m.d.local === 1 ? m.d.name : `${m.d.name} ${local + 1}`) : `PLAYER ${i + 1}`;
+      return `${who} WINS THE MATCH`;
     }
     for (const [, e, local, , score] of seats) {
       const m = room.byOrder(e.order);

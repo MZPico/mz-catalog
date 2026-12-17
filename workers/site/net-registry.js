@@ -30,11 +30,11 @@ const BURST = 6, REFILL_MS = 15 * 1000;     // a room's row writes: a burst at o
 const LIST_LIMIT = 200;                     // rows read by one list query at most
 export const ROOM_CODE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/;   // real codes: no I, no O
 
-const UPSERT = `INSERT INTO net_rooms (game, code, alias, build, state, host, machines, players, listed, mode, created, updated)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+const UPSERT = `INSERT INTO net_rooms (game, code, alias, build, state, host, machines, names, players, listed, mode, created, updated)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT (game, code) DO UPDATE SET alias = excluded.alias, build = excluded.build, state = excluded.state,
-    host = excluded.host, machines = excluded.machines, players = excluded.players, listed = excluded.listed,
-    mode = excluded.mode, created = excluded.created, updated = excluded.updated`;
+    host = excluded.host, machines = excluded.machines, names = excluded.names, players = excluded.players,
+    listed = excluded.listed, mode = excluded.mode, created = excluded.created, updated = excluded.updated`;
 
 const unique = (err) => /UNIQUE constraint failed/i.test(String(err?.message ?? err));
 
@@ -87,7 +87,7 @@ export class Registry {
 
   upsert(f, now) {
     return this.db.prepare(UPSERT).bind(this.game, this.code, f.alias, f.build, f.state, f.host, f.machines,
-      f.players, f.listed, f.mode, f.created, now).run();
+      f.names, f.players, f.listed, f.mode, f.created, now).run();
   }
 
   remove() {
@@ -111,6 +111,7 @@ export function rowFields(L) {
   return {
     alias: r.alias ?? null, build: r.build, state: PLAYING.has(r.state) ? 'playing' : 'lobby',
     host: list[0]?.d.platform ?? 'other', machines: list.map((m) => m.d.platform ?? 'other').join(' '),
+    names: list.map((m) => m.d.name ?? '').join(','),   // checked at HELLO (net-modules.js helloName): set then, so no write of its own
     players: list.reduce((n, m) => n + (m.d.hello ? m.d.local : 0), 0),
     listed: r.listed ? 1 : 0, mode: r.mode, created: r.createdAt ?? 0,
   };
@@ -154,7 +155,7 @@ export async function claimAlias(env, room, want, platform, now) {
       if (holder.updated > now - STALE_MS && await roomExists(env, game, holder.code)) return 'live';
       stmts.push(env.STATS.prepare('DELETE FROM net_rooms WHERE game = ? AND code = ? AND alias = ?').bind(game, holder.code, want));
     }
-    stmts.push(env.STATS.prepare(UPSERT).bind(game, code, want, room.build, 'lobby', platform, platform, 0, 0,
+    stmts.push(env.STATS.prepare(UPSERT).bind(game, code, want, room.build, 'lobby', platform, platform, '', 0, 0,
       room.mode ?? 0, room.createdAt ?? now, now));
     await env.STATS.batch(stmts);
     return 'granted';
@@ -169,16 +170,24 @@ export async function claimAlias(env, room, want, platform, now) {
  * fewer than 4 players, updated within 11 minutes, in the order they were made. */
 export async function listedRooms(db, game, builds, now) {
   const b = builds ? [...new Set(builds)] : null;
-  const sql = `SELECT code, alias, build, state, machines, players, mode FROM net_rooms
+  const sql = `SELECT code, alias, build, state, machines, names, players, mode FROM net_rooms
     WHERE game = ?${b ? ` AND build IN (${b.map(() => '?').join(', ')})` : ''} AND listed = 1 AND updated > ?
     ORDER BY created, code LIMIT ${LIST_LIMIT}`;
   const { results } = await db.prepare(sql).bind(game, ...(b ?? []), now - STALE_MS).all();
   return (results ?? []).filter((r) => r.machines.split(' ').filter(Boolean).length < SLOTS && r.players < 4);
 }
 
-/** a room's row in the list room: `ANNA  DM  2P  WAIT  MZ800 ZX48`, cut at 30 columns */
+/** the members' names in member order, '' for none (a row from before the column: all '') */
+export function rowNames(r) {
+  const n = r.machines.split(' ').filter(Boolean).length, names = String(r.names ?? '').split(',');
+  return Array.from({ length: n }, (_, i) => names[i] ?? '');
+}
+
+/** a room's row in the list room: `ANNA  DM  2P  WAIT  MZ800 ZX48`, a member with a name by its name
+ * (`ANNA  DM  2P  WAIT  ANNA ZX48`), cut at 30 columns */
 export function listRow(module, r) {
-  const machines = r.machines.split(' ').filter(Boolean).map((p) => MACHINE_SHORT[p] ?? 'OTHER').join(' ');
+  const names = rowNames(r);
+  const machines = r.machines.split(' ').filter(Boolean).map((p, i) => names[i] || (MACHINE_SHORT[p] ?? 'OTHER')).join(' ');
   return clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${r.state === 'playing' ? 'PLAY' : 'WAIT'}  ${machines}`).trimEnd();
 }
 
@@ -203,7 +212,7 @@ export async function netRooms(request, env, ctx, bot = false) {
   try {
     rooms = (await listedRooms(env.STATS, game, null, Date.now())).map((r) => ({
       code: r.alias || r.code, mode: module.modeShort(r.mode), players: r.players,
-      machines: r.machines.split(' ').filter(Boolean), state: r.state, build: r.build,
+      machines: r.machines.split(' ').filter(Boolean), names: rowNames(r), state: r.state, build: r.build,
     }));
   } catch (err) {
     return new Response(JSON.stringify({ error: String(err) }), { status: 500, headers });

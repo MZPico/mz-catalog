@@ -31,7 +31,7 @@
 // a change that waits for its turn is one more deadline for the alarm. What was
 // written last is kept in the members' attachments, so a reload writes nothing.
 
-import { moduleFor, centre, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING } from './net-modules.js';
+import { moduleFor, helloName, centre, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING } from './net-modules.js';
 import { Registry, rowFields } from './net-registry.js';
 
 export const RELAY_ADDR = 127;              // the relay itself, as a msg's "to" and "from"
@@ -80,7 +80,7 @@ export function memberData(a, slot, order, now) {
   return {
     kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, game: a.game, code: a.code, create: !!a.create,
     addr: a.addr ?? a.lim ?? null,              // the join limit's hash of its address (a removal blocks it)
-    hello: false, version: 0, local: 1, scores: [0],
+    hello: false, version: 0, local: 1, scores: [0], name: '',
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
     keys: 0, lastSeen: now, lastKey: now,
     inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
@@ -400,6 +400,7 @@ export class Lasting {
         d.hello = true; d.version = Math.min(b[1], LOBBY_VERSION);
         d.local = Math.min(Math.max(b[2], 1), 3);
         d.scores = Array(d.local).fill(0);
+        d.name = helloName(b);
       }
     } else if (k === UP_KEYS && b.length >= 3) this.onKeys(m, b[1], b[2], now);
     else if (k === UP_END) this.onEnd(m, b, now);
