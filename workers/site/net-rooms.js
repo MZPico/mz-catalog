@@ -401,6 +401,10 @@ export class Lasting {
         d.hello = true; d.version = Math.min(b[1], LOBBY_VERSION);
         d.local = Math.min(Math.max(b[2], 1), 3);
         d.scores = Array(d.local).fill(0);
+        if (this.room.fresh && b.length >= 4 && m === this.host()) {   // a permanent room's first member: as a creator
+          this.room.mode = b[3] & 1;
+          this.room.fresh = false;
+        }
         d.name = helloName(b);
       }
     } else if (k === UP_KEYS && b.length >= 3) this.onKeys(m, b[1], b[2], now);
@@ -476,7 +480,7 @@ export class Lasting {
       if (start && this.players() >= 2) this.startCountdown(now);
       return;
     }
-    if (edge & (K_UP | K_DOWN)) r.listed = !r.listed;
+    if (edge & (K_UP | K_DOWN) && !r.permanent) r.listed = !r.listed;   // (a permanent room is listed always)
     if (edge & (K_LEFT | K_RIGHT)) r.mode ^= 1;
   }
 

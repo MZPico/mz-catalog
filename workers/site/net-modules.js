@@ -113,7 +113,7 @@ export class GameModule {
       else if (players < 2) s5 = 'WAITING FOR PLAYERS';
       else s5 = `DELAY ${room.lobbyDelay() * 60}MS`;
       if (m === host) {
-        s6 = `LISTED ${r.listed ? 'YES' : 'NO'} - UP DOWN`;
+        s6 = r.permanent ? 'OPEN TO ALL - ALWAYS LISTED' : `LISTED ${r.listed ? 'YES' : 'NO'} - UP DOWN`;
         s7 = players >= 2 ? 'SPACE START  BREAK LEAVE' : 'LEFT RIGHT MODE  BREAK LEAVE';
       } else [s6, s7] = ['', 'MACHINE 1 STARTS  BREAK LEAVE'];
     }
@@ -181,6 +181,17 @@ export class BomberNet extends GameModule {
 
 /** the game ids with a module: the only ones GET /net/rooms answers for */
 export const KNOWN_GAMES = new Set([BomberNet.GAME]);
+
+/** The permanent rooms (BomberNet/docs/rooms-design.md, "Permanent rooms"): the codes of the Worker var
+ * RELAY_PERMANENT (default PLAY,CZSK; empty: none), for BomberNet only. Never a random code or an alias;
+ * listed always, empty or not (an empty one costs nothing: its list entry is made from this setting); a
+ * join to an empty one makes it a lasting room with the joiner as its host; emptied, it is deleted. */
+export const PERMANENT_GAMES = new Set([BomberNet.GAME]);
+export function permanentCodes(env, game) {
+  if (!PERMANENT_GAMES.has(game)) return [];
+  const v = String(env?.RELAY_PERMANENT ?? 'PLAY,CZSK');
+  return [...new Set(v.split(',').map((c) => c.trim().toUpperCase()))].filter((c) => /^[A-HJ-NP-Z]{4}$/.test(c) && c !== 'LIST');
+}
 
 export function moduleFor(game) {
   return game === BomberNet.GAME ? new BomberNet() : new GameModule();

@@ -93,10 +93,11 @@ export const en = {
   },
   rooms: {
     heading: 'Open rooms',
-    intro: 'Rooms on this site waiting for players, from any machine. Join one in the browser, or choose JOIN on your machine and type the room code.',
+    intro: 'Rooms on this site waiting for players, from any machine. PLAY and CZSK are always open: anyone joining an empty one hosts it. Join one in the browser, or choose JOIN on your machine and type the room code.',
     room: 'Room', mode: 'Mode', players: 'Players', host: 'Host', others: 'Other machines', state: 'State', action: 'Join',
     join: 'Join', joinLabel: 'Join room {code} in the browser',
     coop: 'Co-op', dm: 'Deathmatch',
+    empty: 'empty – join to host',
     waiting: 'waiting', playing: 'match on (you join the next)',
     otherVersion: 'another version',
     none: 'No open rooms right now. Host one: choose HOST in the game, and it shows here.',

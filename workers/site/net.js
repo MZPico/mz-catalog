@@ -24,6 +24,10 @@
 // sends HELLO to address 127. From then on net-rooms.js runs it: the relay drives
 // the lobby, starts the matches, deals the slots and marks lost members gone.
 //
+// Permanent rooms (RELAY_PERMANENT, default PLAY,CZSK; BomberNet only): a join to one that is empty
+// makes it a lasting room here, with the joiner as host; emptied, it is deleted as any room, and the
+// lists show it from the setting (state 'empty'). No create picks such a code, no alias takes it.
+//
 // The registry (net-registry.js, the net_rooms table in STATS): lasting rooms
 // keep their row there. A join's code is routed in netUpgrade, for mzpico.com/net
 // and the api.mzpico.com shim alike: a reserved code (with I or O) at once, LIST
@@ -51,7 +55,7 @@
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
 import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
-import { clean as cleanText } from './net-modules.js';
+import { clean as cleanText, permanentCodes } from './net-modules.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
@@ -298,6 +302,7 @@ export class NetRoom {
     const code = (url.searchParams.get('code') ?? '').toUpperCase();
     const bin = url.searchParams.get('bin') === '1';
     const list = !create && code === LIST_CODE;
+    const perm = !create && permanentCodes(this.env, game).includes(code);   // a permanent room: made by its first join
     // a creator's chosen code obeys the failed-join limit: the hash of its address, for the limiter;
     // a joiner's is kept too, for a lasting room's host removing it (and the block on its rejoining):
     // keyed hashes (netKey), never the address; null without the secret. Members connected before
@@ -305,12 +310,12 @@ export class NetRoom {
     const addr = list ? null : await limitKey(request, this.env);
     const lim = create ? addr : null;
     // no room here: netUpgrade tries the code as an alias, then refuses it (and counts the failure)
-    if (!create && !list && !(await this.alive())) return new Response('room unknown', { status: 404 });
+    if (!create && !list && !perm && !(await this.alive())) return new Response('room unknown', { status: 404 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
-    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, lim, addr, platform: platformOf(request, url) });
+    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, perm, lim, addr, platform: platformOf(request, url) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -343,6 +348,23 @@ export class NetRoom {
         this.listRoom();
       }
       return this.viewers.join(ws, a, Number(msg.build ?? 0), Date.now());
+    }
+
+    if (a?.perm && a.slot === -2 && op === 'join' && !this.room) {
+      // an empty permanent room: this join makes it a lasting room, as a create and its HELLO would (the
+      // joiner's HELLO gives the mode), and the join goes on as to any lasting room: the joiner is its host
+      if (this.destroying) await this.destroying;   // (the last one's storage is cleared first)
+      if (!this.room) {
+        const now = Date.now();
+        this.room = lastingRoom({ game: a.game, code: a.code, build: Number(msg.build ?? 0), slots: 4, bytes: 4, settings: '',
+          running: false, seed: 0 }, 0, null, null, now);
+        Object.assign(this.room, { permanent: true, fresh: true });
+        this.lasting = new Lasting(this);       // (set before the await: a second join meanwhile joins it)
+        if (this.lastRegChain) this.lasting.reg.chain = this.lastRegChain;   // (after the last one's row is deleted)
+        this.lasting.savedRoom = '';            // written with the join
+        await this.lasting.init();
+        this.tallyLater(['net-rooms', 'created']);
+      }
     }
 
     if (this.lasting) {                      // a lasting room: its members, and joins to it
@@ -578,14 +600,17 @@ export class NetRoom {
   async destroy() {
     if (this.room?.kind === 'lasting') {     // its registry row goes with it (after any write still on its way)
       const reg = this.lasting?.reg;
-      if (reg) reg.remove();
+      if (reg) { reg.remove(); this.lastRegChain = reg.chain; }
       else if (this.env.STATS) await this.env.STATS.prepare('DELETE FROM net_rooms WHERE game = ? AND code = ?').bind(this.room.game, this.room.code).run().catch(() => {});
     }
     this.room = null;
     this.lasting = null;
     this.inputs.clear(); this.hashes.clear();
-    await this.ctx.storage.deleteAll();
-    await this.ctx.storage.deleteAlarm();
+    this.destroying = (async () => {
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+    })();
+    try { await this.destroying; } finally { this.destroying = null; }
   }
 }
 
@@ -632,6 +657,7 @@ export async function netUpgrade(request, env, ctx) {
     const now = Date.now();
     for (let i = 0; i < 8; i++) {
       code = roomCode();
+      if (permanentCodes(env, game).includes(code)) { code = ''; continue; }   // (never a permanent room's)
       const r = await room(code).fetch('https://room/exists');
       if ((await r.text()) === '0' && !(await aliasCode(env, game, code, now))) break;   // no room, no live alias
       code = '';

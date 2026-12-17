@@ -92,10 +92,11 @@ export const cs: Ui = {
   },
   rooms: {
     heading: 'Otevřené místnosti',
-    intro: 'Místnosti na tomto webu, které čekají na hráče, z jakéhokoli stroje. Připojte se v prohlížeči, nebo na svém stroji zvolte JOIN a zadejte kód místnosti.',
+    intro: 'Místnosti na tomto webu, které čekají na hráče, z jakéhokoli stroje. PLAY a CZSK jsou otevřené stále: kdo se připojí do prázdné, stane se hostitelem. Připojte se v prohlížeči, nebo na svém stroji zvolte JOIN a zadejte kód místnosti.',
     room: 'Místnost', mode: 'Režim', players: 'Hráči', host: 'Hostitel', others: 'Další stroje', state: 'Stav', action: 'Připojit',
     join: 'Připojit', joinLabel: 'Připojit se k místnosti {code} v prohlížeči',
     coop: 'Kooperace', dm: 'Deathmatch',
+    empty: 'prázdná – připojte se a hostujte',
     waiting: 'čeká', playing: 'běží zápas (hrajete v dalším)',
     otherVersion: 'jiná verze',
     none: 'Teď tu není žádná otevřená místnost. Založte ji: ve hře zvolte HOST a objeví se tady.',

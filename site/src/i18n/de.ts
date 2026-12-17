@@ -92,10 +92,11 @@ export const de: Ui = {
   },
   rooms: {
     heading: 'Offene Räume',
-    intro: 'Räume auf dieser Seite, die auf Spieler warten, von jedem Rechner. Im Browser beitreten, oder am eigenen Rechner JOIN wählen und den Raumcode eintippen.',
+    intro: 'Räume auf dieser Seite, die auf Spieler warten, von jedem Rechner. PLAY und CZSK sind immer offen: wer einem leeren beitritt, ist sein Gastgeber. Im Browser beitreten, oder am eigenen Rechner JOIN wählen und den Raumcode eintippen.',
     room: 'Raum', mode: 'Modus', players: 'Spieler', host: 'Gastgeber', others: 'Weitere Rechner', state: 'Status', action: 'Beitreten',
     join: 'Beitreten', joinLabel: 'Raum {code} im Browser beitreten',
     coop: 'Koop', dm: 'Deathmatch',
+    empty: 'leer – beitreten und Gastgeber sein',
     waiting: 'wartet', playing: 'Match läuft (Sie spielen im nächsten)',
     otherVersion: 'andere Version',
     none: 'Gerade gibt es keine offenen Räume. Eröffnen Sie einen: im Spiel HOST wählen, dann erscheint er hier.',

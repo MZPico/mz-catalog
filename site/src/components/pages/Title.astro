@@ -282,7 +282,7 @@ const breadcrumbLd = {
       browser: 'Browser',
     };
     const machine = (id: string) => MACHINE[id] ?? L.other;
-    type Room = { code: string; mode: string; players: number; machines: string[]; names?: string[]; state: string; build: number };
+    type Room = { code: string; mode: string; players: number; machines: string[]; names?: string[]; state: string; build: number | null };
     const who = (r: Room, i: number) => {
       const name = r.names?.[i] ?? '', m = machine(r.machines[i]);
       const span = document.createElement('span');
@@ -302,14 +302,14 @@ const breadcrumbLd = {
         const code = document.createElement('span');
         code.className = 'mono'; code.textContent = r.code;
         cell(tr, code);
-        cell(tr, r.mode === 'DM' ? L.dm : r.mode === 'CO' ? L.coop : r.mode);
+        cell(tr, r.state === 'empty' ? '—' : r.mode === 'DM' ? L.dm : r.mode === 'CO' ? L.coop : r.mode);
         cell(tr, String(r.players));
-        cell(tr, r.machines.length ? who(r, 0) : '');
+        cell(tr, r.machines.length ? who(r, 0) : '—');
         const others = cell(tr);
         r.machines.slice(1).forEach((_, i) => { if (i) others.append(', '); others.append(who(r, i + 1)); });
-        cell(tr, r.state === 'playing' ? L.playing : L.waiting);
+        cell(tr, r.state === 'empty' ? L.empty : r.state === 'playing' ? L.playing : L.waiting);
         const act = cell(tr);
-        if (r.build === build && /^[A-Z]{4}$/.test(r.code)) {
+        if ((r.build === build || r.build == null) && /^[A-Z]{4}$/.test(r.code)) {   // (null: an empty permanent room)
           const a = document.createElement('a');
           a.className = 'btn primary';
           a.href = `${play}?join=${r.code}`;

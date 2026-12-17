@@ -22,7 +22,7 @@
 //    memory of one Durable Object, the limiter (net.js): no D1, no storage row,
 //    one request per join or claim; a soft limit.
 
-import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, clean } from './net-modules.js';
+import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, permanentCodes, clean } from './net-modules.js';
 
 export const STALE_MS = 11 * 60 * 1000;     // a row not updated for this long is ignored (its room died unseen)
 const REFRESH_MS = 5 * 60 * 1000;           // a room rewrites its row on a wake when it is this old
@@ -144,7 +144,7 @@ export async function aliasCode(env, game, alias, now = Date.now()) {
 export async function claimAlias(env, room, want, platform, now) {
   const { game, code } = room;
   if (!ROOM_CODE.test(want)) return 'refused';
-  if (want === code) return 'live';
+  if (want === code || permanentCodes(env, game).includes(want)) return 'live';   // (a permanent room's code: TAKEN)
   if (!env.STATS) return 'refused';
   try {
     if (await roomExists(env, game, want)) return 'live';
@@ -167,14 +167,22 @@ export async function claimAlias(env, room, want, platform, now) {
 }
 
 /** The listed rooms of a game (of these builds, or all), open to a join: fewer than 4 machines and
- * fewer than 4 players, updated within 11 minutes, in the order they were made. */
-export async function listedRooms(db, game, builds, now) {
+ * fewer than 4 players, updated within 11 minutes, in the order they were made. The permanent rooms
+ * (`perm`) come first, in their order: one with someone in it as its row (whatever its build: the caller
+ * keeps the builds it wants), an empty one made here with state 'empty' and build null (any build may
+ * join it), so that an empty one costs no row. */
+export async function listedRooms(db, game, builds, now, perm = []) {
   const b = builds ? [...new Set(builds)] : null;
   const sql = `SELECT code, alias, build, state, machines, names, players, mode FROM net_rooms
-    WHERE game = ?${b ? ` AND build IN (${b.map(() => '?').join(', ')})` : ''} AND listed = 1 AND updated > ?
-    ORDER BY created, code LIMIT ${LIST_LIMIT}`;
-  const { results } = await db.prepare(sql).bind(game, ...(b ?? []), now - STALE_MS).all();
-  return (results ?? []).filter((r) => r.machines.split(' ').filter(Boolean).length < SLOTS && r.players < 4);
+    WHERE game = ? AND updated > ? AND ((listed = 1${b ? ` AND build IN (${b.map(() => '?').join(', ')})` : ''})${
+      perm.length ? ` OR code IN (${perm.map(() => '?').join(', ')})` : ''})
+    ORDER BY created, code LIMIT ${LIST_LIMIT + perm.length}`;
+  const { results } = await db.prepare(sql).bind(game, now - STALE_MS, ...(b ?? []), ...perm).all();
+  const rows = results ?? [];
+  const first = perm.map((code) => rows.find((r) => r.code === code)
+    ?? { code, alias: null, build: null, state: 'empty', machines: '', names: '', players: 0, mode: 0 });
+  return [...first, ...rows.filter((r) => !perm.includes(r.code)
+    && r.machines.split(' ').filter(Boolean).length < SLOTS && r.players < 4)];
 }
 
 /** the members' names in member order, '' for none (a row from before the column: all '') */
@@ -186,6 +194,7 @@ export function rowNames(r) {
 /** a room's row in the list room: `ANNA  DM  2P  WAIT  MZ800 ZX48`, a member with a name by its name
  * (`ANNA  DM  2P  WAIT  ANNA ZX48`), cut at 30 columns */
 export function listRow(module, r) {
+  if (r.state === 'empty') return clean(`${r.code}  EMPTY - JOIN TO HOST`).trimEnd();
   const names = rowNames(r);
   const machines = r.machines.split(' ').filter(Boolean).map((p, i) => names[i] || (MACHINE_SHORT[p] ?? 'OTHER')).join(' ');
   return clean(`${r.alias || r.code}  ${module.modeShort(r.mode)}  ${r.players}P  ${r.state === 'playing' ? 'PLAY' : 'WAIT'}  ${machines}`).trimEnd();
@@ -211,7 +220,7 @@ export async function netRooms(request, env, ctx, bot = false) {
   const module = moduleFor(game);
   let rooms;
   try {
-    rooms = (await listedRooms(env.STATS, game, null, Date.now())).map((r) => ({
+    rooms = (await listedRooms(env.STATS, game, null, Date.now(), permanentCodes(env, game))).map((r) => ({
       code: r.alias || r.code, mode: module.modeShort(r.mode), players: r.players,
       machines: r.machines.split(' ').filter(Boolean), names: rowNames(r), state: r.state, build: r.build,
     }));

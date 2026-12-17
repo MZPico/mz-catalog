@@ -14,7 +14,7 @@
 // runtime's auto-response here), because a viewer after GO must get nothing,
 // not even a pong; viewers are few, and stay a short while.
 
-import { moduleFor, ROWS, SLOTS, centre, leftRight } from './net-modules.js';
+import { moduleFor, permanentCodes, ROWS, SLOTS, centre, leftRight } from './net-modules.js';
 import { listedRooms, listRow } from './net-registry.js';
 import { relaySettings, toHex, fromHex, RELAY_ADDR } from './net-rooms.js';
 
@@ -132,12 +132,14 @@ export class ListRoom {
     const want = [...new Set(builds)].filter((b) => !(now - (this.data.get(b)?.at ?? -Infinity) < fresh));
     if (!want.length || !this.h.env.STATS) return;
     let rows;
-    try { rows = await listedRooms(this.h.env.STATS, this.game, want, now); } catch (err) {
+    try { rows = await listedRooms(this.h.env.STATS, this.game, want, now, permanentCodes(this.h.env, this.game)); } catch (err) {
       console.error('list room: read', String(err));
       return;
     }
     for (const b of want) this.data.set(b, { at: now, rooms: [] });
-    for (const r of rows) this.data.get(r.build)?.rooms.push([r.code, listRow(this.module, r)]);
+    for (const r of rows) {                  // (an empty permanent room, build null: in every build's list)
+      for (const b of r.build == null ? want : [r.build]) this.data.get(b)?.rooms.push([r.code, listRow(this.module, r)]);
+    }
   }
 
   /** what the viewer's list shows, from the latest read; the highlight stays on its room */
