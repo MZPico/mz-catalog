@@ -46,6 +46,19 @@ async function checkTitle(slug) {
     }
     return; // file checks below depend on a well-formed files[]
   }
+  // --- rooms.build must be the browser build's BUILD_ID (its page says it: <meta name="bombernet-build">,
+  // written by BomberNet's tools/build_web.py), else Join would meet BUILD MISMATCH in every room
+  if (meta.rooms && meta.play) {
+    const page = path.join(TITLES_DIR, '..', 'site', 'public', meta.play, 'index.html');
+    const html = await readFile(page, 'utf8').catch(() => '');
+    const tag = html.match(/<meta[^>]*\bname=["']?bombernet-build\b[^>]*>/)?.[0] ?? '';   // (attributes in any order)
+    const m = tag.match(/\bcontent=["']?(?:0x)?([0-9a-fA-F]+)/);
+    if (!m) warn(slug, `rooms.build: ${meta.play}index.html does not say its build (an older page?): check it by hand`);
+    else if (parseInt(m[1], 16) !== meta.rooms.build) {
+      fail(slug, `rooms.build is ${meta.rooms.build}, but the browser build at ${meta.play} is 0x${m[1]} (${parseInt(m[1], 16)})`);
+    }
+  }
+
 
   // --- warp: what the schema's pattern cannot say (ranges, counts); the emulator refuses the rest
   (meta.warp?.until ?? []).forEach((step, i) => {
