@@ -341,6 +341,9 @@ export class NetRoom {
       try { name = this.ctx.id?.name ?? null; } catch { /* */ }
       return send(ws, { op: 'test-evicted', name });
     }
+    if (msg.op === 'test-alarms' && this.env.RELAY_TEST_EVICT === '1') {   // tests: the alarms this instance set
+      return send(ws, { op: 'test-alarms', n: this.lasting?.alarmWrites ?? 0 });
+    }
     if (msg.op === 'test-orphan' && this.env.RELAY_TEST_EVICT === '1') {
       // Tests only: as a deploy, the sockets that close from now on run no close handler, and memory is
       // forgotten; the stored record stays as it is

@@ -60,7 +60,8 @@ export function relaySettings(env) {
   const S = {
     gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
-    list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
+    list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120),
+    permanentGrace: s('RELAY_PERMANENT_GRACE_S', 20), permanentHold: s('RELAY_PERMANENT_HOLD_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
     removed: s('RELAY_REMOVED_S', 60),
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
@@ -96,7 +97,8 @@ export function lastingRoom(room, mode, alias, taken, now) {
     kind: 'lasting', slots: SLOTS, settings: '', running: false, createdAt: now,
     state: LOBBY, mode, alias, taken, listed: true, note: null, idleFrom: now, warned: false,
     cdBegin: 0, cdDeadline: null, startBy: 0, seed: 0, roster: [], table: [0xFF, 0xFF, 0xFF, 0xFF], total: 0, delay: 3,
-    seenFloor: now, lastInput: now, endBy: 0, startedAt: 0, hostFrom: now,
+    seenFloor: now, lastInput: now, endBy: 0, startedAt: 0,
+    hostFrom: now, removedSince: false, firstJoin: null, passDue: null, reorder: {},   // (a permanent room's host pass)
   });
 }
 
@@ -146,7 +148,14 @@ export class Lasting {
   members() {
     const out = [];
     for (const ws of this.h.ctx.getWebSockets()) { const m = this.member(ws); if (m) out.push(m); }
-    return out.sort((x, y) => x.d.order - y.d.order);
+    return out.sort((x, y) => this.rank(x) - this.rank(y));
+  }
+
+  /** a member's place in join order: its order, or for a permanent room's host that passed the role on the
+   * place it went to, last (in the room's record, with the host's restarted time: one write, so that a
+   * reload cannot pass twice) */
+  rank(m) {
+    return this.room?.reorder?.[m.d.order] ?? m.d.order;
   }
 
   host() { return this.list[0] ?? null; }
@@ -179,6 +188,7 @@ export class Lasting {
     let o = now;
     for (const m of this.list) o = Math.max(o, m.d.order + 1);
     for (const e of this.room.roster) o = Math.max(o, e.order + 1);
+    for (const k of Object.values(this.room.reorder ?? {})) o = Math.max(o, k + 1);   // (after a host that went last)
     return o;
   }
 
@@ -236,9 +246,11 @@ export class Lasting {
     const r = this.room, S = this.S, ds = [];
     // (a silent lobby member has no deadline of its own: it is checked whenever the object wakes, as
     // the design says, so that a quiet lobby, whose heartbeats the runtime answers, never wakes for it)
-    if (r.state === LOBBY) ds.push(r.idleFrom + S.idle - (r.warned ? 0 : S.warn));
-    if (r.state === LOBBY && r.permanent && this.list.length >= 2) ds.push((r.hostFrom ?? now) + S.permanentHost);
-    else if (r.state === COUNTDOWN) {
+    if (r.state === LOBBY) {
+      ds.push(r.idleFrom + S.idle - (r.warned ? 0 : S.warn));
+      const p = this.passAt(now);
+      if (p != null && p > now) ds.push(p);          // (only a future one: never an alarm loop)
+    } else if (r.state === COUNTDOWN) {
       if (r.cdDeadline == null) ds.push(r.cdBegin + FLAGS_WAIT_MS);
       else {
         const k = this.countdownLeft(now);           // the rows change at each whole second left
@@ -272,6 +284,7 @@ export class Lasting {
     if (d == null) return;
     if (this.alarmAt == null || d < this.alarmAt) {
       this.alarmAt = d;
+      this.alarmWrites = (this.alarmWrites ?? 0) + 1;   // (tests: test-alarms)
       this.h.ctx.storage.setAlarm(d).catch((err) => {              // set again by the next event
         console.error('lasting room: setAlarm', String(err));
         if (this.alarmAt === d) this.alarmAt = null;
@@ -311,6 +324,7 @@ export class Lasting {
       const d = memberData(a, slot, this.nextOrder(now), now);
       try { ws.serializeAttachment(d); } catch { /* */ }
       const m = this.member(ws);
+      if (this.list.length) this.room.firstJoin ??= now;   // (a newcomer to a host: its grace, once a host time)
       this.list.push(m);
       send(ws, this.roomMsg(m));
       this.postMembers();
@@ -343,7 +357,7 @@ export class Lasting {
     this.list = this.list.filter((x) => x !== m);
     if (!this.list.length) return this.delete();
     if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
-    if (wasHost) this.room.hostFrom = now;
+    if (wasHost) Object.assign(this.room, { hostFrom: now, removedSince: false, passDue: null, firstJoin: null });   // the new host's time
     this.postMembers();
     this.idleReset(now);
   }
@@ -497,6 +511,7 @@ export class Lasting {
     for (const [k, t] of Object.entries(r.blocks ?? {})) if (t > now) blocks[k] = t;
     // (a member connected before the removal was deployed, or with no STATS_SALT, has no addr: no block)
     if (x.d.addr) blocks[x.d.addr] = now + this.S.removed;
+    r.removedSince = true;                     // (a permanent room's host that removes gives no newcomer grace)
     r.blocks = blocks;
     if (x.d.hello && !x.d.inMatch) {           // (best effort: what the window takes; it is closed anyway)
       // only rows 5 to 7 go: rows never sent stay so (else they would fill the window first)
@@ -619,7 +634,7 @@ export class Lasting {
     if (play.reduce((n, m) => n + m.d.local, 0) < 2) return this.cancel(now, 'NOT ENOUGH PLAYERS');
     this.flagsOff();
     const host = this.host();
-    play.sort((x, y) => (x === host ? 0 : 1) - (y === host ? 0 : 1) || x.d.order - y.d.order);   // the host gets slot 0
+    play.sort((x, y) => (x === host ? 0 : 1) - (y === host ? 0 : 1) || this.rank(x) - this.rank(y));   // the host gets slot 0
     r.roster = [];
     this.markers.clear();
     play.forEach((m, i) => {
@@ -833,7 +848,7 @@ export class Lasting {
     }
     r.roster = [];
     r.startedAt = 0;
-    r.hostFrom = now;                          // (a permanent room's host: its 2 minutes from the match's end)
+    Object.assign(r, { hostFrom: now, removedSince: false, passDue: null, firstJoin: null });   // (a permanent room's host: from the match's end)
     r.state = LOBBY;
     r.note = note;
     this.idleReset(now);
@@ -912,21 +927,39 @@ export class Lasting {
     this.refresh(now);
   }
 
-  /** A permanent room's host that has not started a match for RELAY_PERMANENT_HOST_S while 2 or more machines
-   * are in the lobby passes the role on to the next in join order, and stays as a member (it goes last).
-   * Not in the middle of the removal chord. The time runs from the room's making, the last host change, the
-   * last match's end, and from the room having had one machine only. */
+  /** When a permanent room's host passes the role on (passHost), if nothing else happens: null when it
+   * cannot (not permanent, not the lobby, fewer than 2 machines) */
+  passAt(now) {
+    const r = this.room, S = this.S, host = this.host();
+    if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host) return null;
+    let t = (r.hostFrom ?? now) + S.permanentHost;
+    if (!r.removedSince && r.firstJoin != null) t = Math.max(t, r.firstJoin + S.permanentGrace);
+    if (r.passDue != null && host.d.space) t = Math.max(t, r.passDue + S.permanentHold);
+    return t;
+  }
+
+  /** A permanent room's host passes the role on to the next in join order (and goes last itself, still a
+   * member) when it has started no match for RELAY_PERMANENT_HOST_S, counted from the room's making, its own
+   * becoming host or the last match's end only (joins, leaves and removals restart nothing), with 2 or more
+   * machines in the lobby; but not within RELAY_PERMANENT_GRACE_S of the first join since its time started
+   * (one grace: more joins do not extend it), unless it has removed a machine
+   * since its time started, and not while it holds SPACE (the chord), for RELAY_PERMANENT_HOLD_S at most from
+   * when the pass came due. As relay.py's pass_host. */
   passHost(now) {
-    const r = this.room, host = this.host();
-    if (!r.permanent) return;
-    if (this.list.length < 2 || !host) { r.hostFrom = now; return; }
-    r.hostFrom ??= now;
-    if (host.d.space || now - r.hostFrom < this.S.permanentHost) return;
-    host.d.order = this.nextOrder(now);
-    host.d.mark = null;
+    const r = this.room, S = this.S, host = this.host();
+    if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host) return;
+    if (now - (r.hostFrom ?? now) < S.permanentHost) return;
+    if (!r.removedSince && r.firstJoin != null && now - r.firstJoin < S.permanentGrace) return;
+    if (r.passDue == null) r.passDue = now;
+    if (host.d.space && now - r.passDue < S.permanentHold) return;
+    Object.assign(host.d, { space: false, armed: false, mark: null });
+    const reorder = {};                        // (only members still here)
+    for (const [o, k] of Object.entries(r.reorder ?? {})) if (this.list.some((x) => String(x.d.order) === o)) reorder[o] = k;
+    reorder[host.d.order] = this.nextOrder(now);
+    r.reorder = reorder;
     this.list = [...this.list.filter((x) => x !== host), host];
-    r.hostFrom = now;
-    r.note = `${this.host().d.name || 'MACHINE 1'} IS HOST NOW`;   // (the new host's row is 1)
+    Object.assign(r, { hostFrom: now, removedSince: false, passDue: null, firstJoin: null });
+    r.note = `${this.host().d.name || 'MACHINE 1'} IS HOST NOW`;   // (the new host's row is 1, as relay.py says it)
   }
 
   /** the state's next moves, then each member's rows, then what the windows allow (twice: a SETUP
