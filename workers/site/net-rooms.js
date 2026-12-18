@@ -253,9 +253,13 @@ export class Lasting {
       // its heartbeat was answered by the runtime, so nothing else would wake the object to drop it and
       // redraw the others' lines. Alone, nobody sees the rows: its first event (a join) or the idle close
       // finds it. About one alarm per RELAY_SILENT_S per lobby with 2+ machines; none in a match (its own
-      // silence check runs) and none for a lone machine.
+      // silence check runs) and none for a lone machine. Never sooner than RELAY_SILENT_S / 2 after the
+      // last alarm: members whose IDLEs are staggered on purpose cannot have it fire more than twice per
+      // RELAY_SILENT_S, and a dead machine is still found within 1.5 RELAY_SILENT_S
       const lobby = this.list.filter((m) => !m.d.inMatch);
-      if (lobby.length >= 2) ds.push(Math.min(...lobby.map((m) => this.lastSeen(m))) + S.silent);
+      if (lobby.length >= 2) {
+        ds.push(Math.max(Math.min(...lobby.map((m) => this.lastSeen(m))) + S.silent, (this.firedAt ?? 0) + S.silent / 2));
+      }
       const p = this.passAt(now);
       if (p != null && p > now) ds.push(p);          // (only a future one: never an alarm loop)
     } else if (r.state === COUNTDOWN) {
@@ -302,6 +306,7 @@ export class Lasting {
 
   async alarm(now) {
     this.alarmAt = null;
+    this.firedAt = now;                         // (the silence alarm's spacing; lost with memory, harmlessly)
     this.event(now, () => {});
   }
 
