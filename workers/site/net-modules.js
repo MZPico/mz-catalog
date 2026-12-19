@@ -111,12 +111,12 @@ export class GameModule {
     R[0] = [leftRight(`ROOM ${r.alias || r.code}`, this.modeName(r.mode)), false];
     if (m === host && r.taken) R[0] = [centre(`${r.taken} TAKEN - ROOM ${r.code}`), false];
     const menu = m === host && r.state === LOBBY;   // the host's lobby is a menu: its cursor is highlighted
-    const cur = menu ? room.cursorOf(m) : null;     // (Lasting.hostKeys), not its own row
-    const aim = menu ? room.aimed(m) : null;
-    const mark = aim && m.d.armed ? aim : null;
+    const cur = m === host ? room.cursorOf(m) : null;   // (Lasting.hostKeys), not its own row; in the countdown and
+    const aim = m === host ? room.aimed(m) : null;      // a match too, where the keys do nothing (no jump)
+    const mark = menu && aim && m.d.armed ? aim : null;
     R[0][1] = cur === CUR_MODE;
     room.list.slice(0, SLOTS).forEach((x, i) => {
-      R[1 + i] = [this.memberRow(room, i, x, x === mark ? 'REMOVE' : null), menu ? x === aim : x === m];
+      R[1 + i] = [this.memberRow(room, i, x, x === mark ? 'REMOVE' : null), m === host ? x === aim : x === m];
     });
     if (menu && !mark && room.list.length >= 2 && room.list.length < SLOTS) {   // (a full room has no row for it)
       R[4] = [centre(aim ? 'LEFT OR RIGHT TO REMOVE' : 'DOWN TO A MACHINE TO REMOVE'), false];
@@ -143,7 +143,7 @@ export class GameModule {
         s7 = players >= 2 ? 'SPACE START  BREAK LEAVE' : 'LEFT RIGHT MODE  BREAK LEAVE';
       } else [s6, s7] = ['', 'MACHINE 1 STARTS  BREAK LEAVE'];
     }
-    R[5] = [centre(s5), false]; R[6] = [centre(s6), cur === CUR_LISTED && !mark]; R[7] = [centre(s7), false];
+    R[5] = [centre(s5), false]; R[6] = [centre(s6), menu && cur === CUR_LISTED && !mark]; R[7] = [centre(s7), false];
     return R;
   }
 

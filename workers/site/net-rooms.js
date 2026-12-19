@@ -70,6 +70,8 @@ const ALARM_MIN_MS = 250;                   // a deadline already due is checked
 const RTT_MAX_MS = 2000;                    // a longer round trip sample counts as this
 const DEFAULT_RTT_MS = 180;                 // a member without a round-trip sample: the default delay 3
 const REMOVED_SHOW_MS = 2000;               // a machine the host removed reads why for this long, then it is dropped
+const ARM_MS = 250;                         // a removal armed is confirmed no sooner than this, and only once the host
+                                            // has acknowledged the arm (it was on its screen)
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
@@ -107,7 +109,8 @@ export function memberData(a, slot, order, now) {
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
     keys: 0, lastSeen: now, lastKey: now,
     inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
-    cursor: CUR_MODE, armed: false,             // the host's lobby, a menu: its cursor, a removal armed (hostKeys)
+    cursor: CUR_MODE, armed: false,             // the host's lobby, a menu: its cursor, a removal armed (hostKeys),
+    armAt: 0, armNumber: null,                  // when, and the arm's FLAGS' message number once sent
     highest: -1, lastInputAt: 0, nonzero: false,
   };
 }
@@ -194,7 +197,11 @@ export class Lasting {
   /** the other machine the host m's cursor is on, if any */
   aimed(m) { const c = this.cursorOf(m); return c < 0 ? null : this.list.find((x) => x !== m && x.d.order === c) ?? null; }
   /** the host m arms a removal; meanwhile its BREAK comes here (FLAGS) and only disarms it */
-  armRemoval(m) { m.d.armed = true; this.queue(m, [DN_FLAGS, FLAG_BREAK]); }
+  armRemoval(m, now) { Object.assign(m.d, { armed: true, armAt: now, armNumber: null }); this.queue(m, [DN_FLAGS, FLAG_BREAK], 'arm'); }
+  /** the host m's armed removal may be confirmed: ARM_MS after the arm, and the arm's FLAGS acknowledged (sent
+   * with REMOVE MACHINE n, so that was on its screen): a double tap, a bouncing stick or a second press meant for
+   * MODE only arms */
+  armSeen(m, now) { const d = m.d; return now - (d.armAt ?? 0) >= ARM_MS && d.armNumber != null && d.acked > d.armNumber; }
   disarmRemoval(m) { if (m.d.armed) { m.d.armed = false; this.queue(m, [DN_FLAGS, 0]); } }
 
   /** the member's last sign of life: any message, or the IDLE the runtime answered */
@@ -396,6 +403,9 @@ export class Lasting {
   remove(m, now) {
     if (!this.list.includes(m)) return;
     const wasHost = m === this.host();
+    const was = this.host();                   // the host's cursor on m: it stays at that place (the next one), not
+    const keep = !wasHost && was.d.cursor === m.d.order   // MODE: a confirm on its way would toggle the mode
+      ? this.list.filter((x) => x !== was).indexOf(m) : -1;
     const e = this.entryOf(m);
     if (e && !e.gone && !e.ended && PLAYING.has(this.room.state)) this.lose(e, now, 'closed');   // (one that sent END has finished)
     this.retire(m.ws);
@@ -404,7 +414,11 @@ export class Lasting {
     if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
     if (wasHost) this.hostReset(now);          // the new host's time
     const host = this.host();
-    if (host.d.armed && !this.aimed(host)) this.disarmRemoval(host);   // the machine to remove left by itself
+    if (keep >= 0) {                           // (removed by the host, or left by itself: disarmed)
+      this.disarmRemoval(host);
+      const others = this.list.filter((x) => x !== host).map((x) => x.d.order);
+      host.d.cursor = others.length ? others[Math.min(keep, others.length - 1)] : CUR_MODE;
+    }
     this.postMembers();
     this.idleReset(now);
   }
@@ -542,15 +556,11 @@ export class Lasting {
     const x = this.aimed(m);
     if (cur === CUR_MODE) r.mode ^= 1;
     else if (cur === CUR_LISTED) r.listed = !r.listed;
-    else if (x && !d.armed) this.armRemoval(m);
-    else if (x) {
-      const i = targets.indexOf(cur) - 1;      // its place among the other machines
+    else if (x && !d.armed) this.armRemoval(m, now);
+    else if (x && this.armSeen(m, now)) {      // (too soon: nothing, it stays armed)
       this.disarmRemoval(m);
-      this.evict(x, now);
-      const others = this.hostTargets(m).filter((t) => t >= 0);
-      d.cursor = others.length ? others[Math.min(i, others.length - 1)] : CUR_MODE;   // (the next one: a third
-      // press arms it, it does not remove it)
-    }
+      this.evict(x, now);                      // (the cursor stays at that place, the next machine, unarmed: a third
+    }                                          // press arms it, it does not remove it; remove)
   }
 
   /** The host removes a machine, in the lobby: its screen says so for REMOVED_SHOW_MS, then it is dropped
@@ -632,6 +642,7 @@ export class Lasting {
       if (hex === '00') d.sentAt[number] = now;
       d.sent++;
       if (tag === 'flags') d.flagsNumber = number;
+      else if (tag === 'arm') d.armNumber = number;
       else if (tag === 'setup') d.setupSent = true;
     }
   }
