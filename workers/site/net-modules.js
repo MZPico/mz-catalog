@@ -9,6 +9,7 @@ export const ROWS = 8, COLS = 30, SLOTS = 4;
 export const DN_SETUP = 0x02;
 export const LOBBY = 'lobby', COUNTDOWN = 'countdown', STARTING = 'starting', RUNNING = 'running', ENDING = 'ending';
 export const PLAYING = new Set([STARTING, RUNNING, ENDING]);
+export const CUR_MODE = -1, CUR_LISTED = -2;   // the host's lobby cursor (d.cursor) on row 0 or row 6; else a member's order
 
 // The machine behind a connection (platformOf in net.js): its name in the lobby
 export const MACHINES = {
@@ -109,13 +110,16 @@ export class GameModule {
     const r = room.room, host = room.host(), R = Array.from({ length: ROWS }, () => ['', false]);
     R[0] = [leftRight(`ROOM ${r.alias || r.code}`, this.modeName(r.mode)), false];
     if (m === host && r.taken) R[0] = [centre(`${r.taken} TAKEN - ROOM ${r.code}`), false];
-    room.list.slice(0, SLOTS).forEach((x, i) => { R[1 + i] = [this.memberRow(room, i, x), x === m]; });
-    const mark = m === host && r.state === LOBBY ? room.marked(m) : null;
-    if (mark) {                                // the host chooses a machine to remove (Lasting.hostKeys)
-      const i = room.list.indexOf(mark);
-      R[1 + i] = [this.memberRow(room, i, mark, 'REMOVE'), true];
-    } else if (m === host && r.state === LOBBY && room.list.length >= 2 && room.list.length < SLOTS) {
-      R[4] = [centre('HOLD SPACE - DOWN TO REMOVE'), false];   // (a full room has no row for it)
+    const menu = m === host && r.state === LOBBY;   // the host's lobby is a menu: its cursor is highlighted
+    const cur = menu ? room.cursorOf(m) : null;     // (Lasting.hostKeys), not its own row
+    const aim = menu ? room.aimed(m) : null;
+    const mark = aim && m.d.armed ? aim : null;
+    R[0][1] = cur === CUR_MODE;
+    room.list.slice(0, SLOTS).forEach((x, i) => {
+      R[1 + i] = [this.memberRow(room, i, x, x === mark ? 'REMOVE' : null), menu ? x === aim : x === m];
+    });
+    if (menu && !mark && room.list.length >= 2 && room.list.length < SLOTS) {   // (a full room has no row for it)
+      R[4] = [centre(aim ? 'LEFT OR RIGHT TO REMOVE' : 'DOWN TO A MACHINE TO REMOVE'), false];
     }
     const players = room.players(), d = m.d;
     let s5, s6, s7;
@@ -127,7 +131,7 @@ export class GameModule {
       s5 = d.away ? 'AWAY - PRESS ANY KEY' : d.sittingOut ? 'YOU SIT OUT THIS MATCH' : 'MATCH RUNNING - YOU PLAY NEXT';
       [s6, s7] = ['', 'BREAK LEAVE'];
     } else if (mark) {
-      [s5, s6, s7] = [`REMOVE MACHINE ${room.list.indexOf(mark) + 1}`, 'LEFT OR RIGHT - YES', 'LET GO OF SPACE - NO'];
+      [s5, s6, s7] = [`REMOVE MACHINE ${room.list.indexOf(mark) + 1}`, 'LEFT OR RIGHT AGAIN - YES', 'UP DOWN OR SPACE - NO'];
     } else {
       if (r.warned) s5 = 'ROOM CLOSES IN 1 MIN';
       else if (d.away) s5 = 'AWAY - PRESS ANY KEY';
@@ -135,11 +139,11 @@ export class GameModule {
       else if (players < 2) s5 = 'WAITING FOR PLAYERS';
       else s5 = `DELAY ${room.lobbyDelay() * 60}MS`;
       if (m === host) {
-        s6 = r.permanent ? 'OPEN TO ALL - ALWAYS LISTED' : `LISTED ${r.listed ? 'YES' : 'NO'} - UP DOWN`;
+        s6 = r.permanent ? 'OPEN TO ALL - ALWAYS LISTED' : `LISTED ${r.listed ? 'YES' : 'NO'}`;
         s7 = players >= 2 ? 'SPACE START  BREAK LEAVE' : 'LEFT RIGHT MODE  BREAK LEAVE';
       } else [s6, s7] = ['', 'MACHINE 1 STARTS  BREAK LEAVE'];
     }
-    R[5] = [centre(s5), false]; R[6] = [centre(s6), false]; R[7] = [centre(s7), false];
+    R[5] = [centre(s5), false]; R[6] = [centre(s6), cur === CUR_LISTED && !mark]; R[7] = [centre(s7), false];
     return R;
   }
 

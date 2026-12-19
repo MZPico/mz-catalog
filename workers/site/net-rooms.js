@@ -33,7 +33,7 @@
 // a change that waits for its turn is one more deadline for the alarm. What was
 // written last is kept in the members' attachments, so a reload writes nothing.
 
-import { moduleFor, helloName, centre, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING } from './net-modules.js';
+import { moduleFor, helloName, centre, ROWS, SLOTS, LOBBY, COUNTDOWN, STARTING, RUNNING, ENDING, PLAYING, CUR_MODE, CUR_LISTED } from './net-modules.js';
 import { Registry, rowFields } from './net-registry.js';
 
 export const RELAY_ADDR = 127;              // the relay itself, as a msg's "to" and "from"
@@ -101,7 +101,7 @@ export function memberData(a, slot, order, now) {
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
     keys: 0, lastSeen: now, lastKey: now,
     inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
-    space: false, armed: false, mark: null,     // the host's SPACE in the lobby, and its marker (hostKeys)
+    cursor: CUR_MODE, armed: false,             // the host's lobby, a menu: its cursor, a removal armed (hostKeys)
     highest: -1, lastInputAt: 0, nonzero: false,
   };
 }
@@ -182,8 +182,18 @@ export class Lasting {
   byOrder(order) { return this.list.find((m) => m.d.order === order) ?? null; }
   entryOf(m) { return this.room.roster.find((e) => e.order === m.d.order) ?? null; }
   players() { return this.list.reduce((n, m) => n + (m.d.hello && !m.d.away ? m.d.local : 0), 0); }
-  /** the member m (the host) has marked for removal, while it is here */
-  marked(m) { return m.d.mark == null ? null : this.list.find((x) => x !== m && x.d.order === m.d.mark) ?? null; }
+  /** the rows the host m's cursor goes over, top to bottom: MODE, the other machines (by their order),
+   * LISTED (not in a permanent room: it is listed always) */
+  hostTargets(m) {
+    return [CUR_MODE, ...this.list.filter((x) => x !== m).map((x) => x.d.order), ...(this.room.permanent ? [] : [CUR_LISTED])];
+  }
+  /** the host m's cursor; MODE when its row is gone (the machine left) */
+  cursorOf(m) { const c = m.d.cursor ?? CUR_MODE; return this.hostTargets(m).includes(c) ? c : CUR_MODE; }
+  /** the other machine the host m's cursor is on, if any */
+  aimed(m) { const c = this.cursorOf(m); return c < 0 ? null : this.list.find((x) => x !== m && x.d.order === c) ?? null; }
+  /** the host m arms a removal; meanwhile its BREAK comes here (FLAGS) and only disarms it */
+  armRemoval(m) { m.d.armed = true; this.queue(m, [DN_FLAGS, FLAG_BREAK]); }
+  disarmRemoval(m) { if (m.d.armed) { m.d.armed = false; this.queue(m, [DN_FLAGS, 0]); } }
 
   /** the member's last sign of life: any message, or the IDLE the runtime answered */
   lastSeen(m) {
@@ -392,6 +402,8 @@ export class Lasting {
     if (!this.list.length) return this.delete();
     if (this.room.state === COUNTDOWN && wasHost) this.cancel(now, 'HOST LEFT');
     if (wasHost) this.hostReset(now);          // the new host's time
+    const host = this.host();
+    if (host.d.armed && !this.aimed(host)) this.disarmRemoval(host);   // the machine to remove left by itself
     this.postMembers();
     this.idleReset(now);
   }
@@ -501,37 +513,43 @@ export class Lasting {
     }
   }
 
-  /** The host's keys in the lobby. UP or DOWN: LISTED; LEFT or RIGHT: the mode. SPACE starts when it is
-   * let go. While SPACE is held, UP and DOWN move a marker over the other machines' rows instead, and
-   * LEFT or RIGHT removes the marked machine; SPACE let go then starts nothing. Only a SPACE pressed in
-   * this lobby counts (one held from a match, or across a BREAK, does not). */
+  /** The host's keys in the lobby, a menu as the title's (docs/rooms-design.md, "Keys and rates"). SPACE
+   * starts the countdown when pressed (2 or more players). UP and DOWN move a cursor over MODE, the other
+   * machines' rows and LISTED (hostTargets); LEFT or RIGHT change the cursor's row: the mode, LISTED, or on a
+   * machine arm its removal, which a second LEFT or RIGHT carries out. While a removal is armed, SPACE, UP,
+   * DOWN and BREAK (FLAGS sends it here meanwhile) only disarm it, UP and DOWN moving on as well. Only a key
+   * pressed in this lobby counts (one held from a match, or across a BREAK, does not). As relay.py's host_keys. */
   hostKeys(m, keys, prev, edge, now) {
     const d = m.d, r = this.room;
-    if (keys & K_BREAK) { Object.assign(d, { space: false, armed: false, mark: null }); return; }
-    if (edge & K_SPACE) Object.assign(d, { space: true, armed: true, mark: null });
-    if (keys & K_SPACE) {
-      if (!d.space) return;
-      const orders = this.list.filter((x) => x !== m).map((x) => x.d.order);
-      if (edge & (K_UP | K_DOWN) && orders.length) {
-        d.armed = false;
-        const at = orders.indexOf(d.mark), i = at >= 0 ? at : edge & K_DOWN ? -1 : 0;
-        d.mark = orders[(i + (edge & K_DOWN ? 1 : -1) + orders.length) % orders.length];
-      }
-      const x = this.marked(m);
-      if (edge & (K_LEFT | K_RIGHT) && x) {
-        d.mark = null;
-        this.evict(x, now);
-      }
+    if (keys & K_BREAK) {                      // (BREAK leaves on the machine, unless a removal is armed)
+      if (edge & K_BREAK) this.disarmRemoval(m);
       return;
     }
-    if (prev & K_SPACE && d.space) {           // SPACE let go
-      const start = d.armed;
-      Object.assign(d, { space: false, armed: false, mark: null });
-      if (start && this.players() >= 2) this.startCountdown(now);
+    const targets = this.hostTargets(m), cur = this.cursorOf(m);
+    if (edge & K_SPACE) {
+      if (d.armed) this.disarmRemoval(m);
+      else if (this.players() >= 2) this.startCountdown(now);
       return;
     }
-    if (edge & (K_UP | K_DOWN) && !r.permanent) r.listed = !r.listed;   // (a permanent room is listed always)
-    if (edge & (K_LEFT | K_RIGHT)) r.mode ^= 1;
+    if (edge & (K_UP | K_DOWN)) {
+      this.disarmRemoval(m);
+      const i = targets.indexOf(cur) + (edge & K_DOWN ? 1 : -1);
+      d.cursor = targets[Math.min(Math.max(i, 0), targets.length - 1)];
+      return;
+    }
+    if (!(edge & (K_LEFT | K_RIGHT))) return;
+    const x = this.aimed(m);
+    if (cur === CUR_MODE) r.mode ^= 1;
+    else if (cur === CUR_LISTED) r.listed = !r.listed;
+    else if (x && !d.armed) this.armRemoval(m);
+    else if (x) {
+      const i = targets.indexOf(cur) - 1;      // its place among the other machines
+      this.disarmRemoval(m);
+      this.evict(x, now);
+      const others = this.hostTargets(m).filter((t) => t >= 0);
+      d.cursor = others.length ? others[Math.min(i, others.length - 1)] : CUR_MODE;   // (the next one: a third
+      // press arms it, it does not remove it)
+    }
   }
 
   /** The host removes a machine, in the lobby: its screen says so for REMOVED_SHOW_MS, then it is dropped
@@ -622,7 +640,7 @@ export class Lasting {
     const r = this.room;
     Object.assign(r, { state: COUNTDOWN, note: null, cdBegin: now, cdDeadline: null });
     for (const m of this.list) {
-      Object.assign(m.d, { sittingOut: false, space: false, armed: false, mark: null });
+      Object.assign(m.d, { sittingOut: false, armed: false });   // (the host's SPACE starts only unarmed)
       if (m.d.hello && !m.d.inMatch) {
         m.d.eligible = true;
         m.d.flagsNumber = null;
@@ -922,7 +940,7 @@ export class Lasting {
         m.d.sentAt = {};
       }
     }
-    for (const m of this.list) m.d.sittingOut = false;
+    for (const m of this.list) Object.assign(m.d, { sittingOut: false, cursor: CUR_MODE, armed: false });   // (the host's cursor: MODE)
     if (r.startedAt) {
       const seconds = Math.round((now - r.startedAt) / 1000);
       this.h.tallyLater(['net-seconds', r.game, seconds], ['net-seat-seconds', r.game, seconds * r.total], ['net-ends', how]);
@@ -1058,7 +1076,7 @@ export class Lasting {
     const r = this.room, S = this.S, host = this.host();
     if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host || !r.counting) return null;
     let t = now + Math.max(0, S.permanentHost - this.hostUsed(now));
-    if (r.passDue != null && host.d.space) t = Math.max(t, r.passDue + S.permanentHold);
+    if (r.passDue != null && host.d.armed) t = Math.max(t, r.passDue + S.permanentHold);
     return t;
   }
 
@@ -1066,7 +1084,7 @@ export class Lasting {
    * member) when its time, RELAY_PERMANENT_HOST_S, is used up: counted only while 2 or more machines are in,
    * in the lobby or a countdown (not while it is alone, nor in a match), from the room's making, its own becoming
    * host or the last match's end; each machine it removes costs RELAY_PERMANENT_REMOVE_PENALTY_S of it. Not
-   * while it holds SPACE (the chord), for RELAY_PERMANENT_HOLD_S at most from when the pass came due. As
+   * while a removal is armed, for RELAY_PERMANENT_HOLD_S at most from when the pass came due. As
    * relay.py's pass_host. */
   passHost(now) {
     const r = this.room, S = this.S, host = this.host();
@@ -1074,8 +1092,9 @@ export class Lasting {
     if (!r.permanent || r.state !== LOBBY || this.list.length < 2 || !host) return;
     if (this.hostUsed(now) < S.permanentHost) return;
     if (r.passDue == null) r.passDue = now;
-    if (host.d.space && now - r.passDue < S.permanentHold) return;
-    Object.assign(host.d, { space: false, armed: false, mark: null });
+    if (host.d.armed && now - r.passDue < S.permanentHold) return;
+    this.disarmRemoval(host);
+    host.d.cursor = CUR_MODE;
     const reorder = {};                        // (only members still here)
     for (const [o, k] of Object.entries(r.reorder ?? {})) if (this.list.some((x) => String(x.d.order) === o)) reorder[o] = k;
     reorder[host.d.order] = this.nextOrder(now);
