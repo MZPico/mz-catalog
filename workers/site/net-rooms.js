@@ -62,6 +62,10 @@ const HISTORY = 256;
 // 4 KB inbound ring, net.js keepsUpOf) keeps up by itself and is not paced; anything else is
 const PACED = new Set(['mz-800', 'mz-800-emulator']);   // the platforms paced so (on a JSON-lines connection)
 const PACE_LINES = 9;                       // input lines it may have unread at most
+const HELD_MAX = 256;                       // lines held for one paced member at most (as HISTORY): a real match holds
+                                            // ~14 a peer (its lines reach at most 2 x delay + 1 past the frame the MZ
+                                            // deals). Past it, the member is lost (dropped, closed) as one that does
+                                            // not read; never grown on. (relay.py the same)
 const PACE_SILENT_MS = 3000;                // a paced member silent this long with lines held for frames up to its
                                             // own highest (an estimate gone wrong): those go (it needs none past
                                             // its highest). Longer than the MZ's quiet stage draw
@@ -787,6 +791,9 @@ export class Lasting {
       if (!m || !m.d.inMatch) continue;
       const p = m.d.pace;
       if (p && (p.h || frame > p.n + this.paceAhead())) {
+        if (p.over) continue;
+        if (p.h.length >= HELD_MAX * (5 + 2 * this.room.bytes)) { p.h = ''; p.over = true; continue; }   // onInput loses it
+        p.lo = p.h ? Math.min(p.lo ?? frame, frame) : frame;   // the lowest frame held
         p.h += slot.toString(16) + frame.toString(16).padStart(4, '0') + data;
         this.release(e);
       } else send(m.ws, m.d.bin ? blob : text);
@@ -838,11 +845,17 @@ export class Lasting {
     if (cut > 0) { p.ds = p.ds.slice(cut); p.db += cut; }
     if (!p.h) return;
     const upto = Math.max(force ? h : -1, p.n + this.paceAhead()), keep = [];
+    if (p.lo > upto) return;                     // nothing to release: no unpacking on every input
+    let lo;
     for (const [slot, frame, data] of this.held(p)) {
       if (frame <= upto) send(m.ws, JSON.stringify({ op: 'input', frame, slot, data }));
-      else keep.push(slot.toString(16) + frame.toString(16).padStart(4, '0') + data);
+      else {
+        keep.push(slot.toString(16) + frame.toString(16).padStart(4, '0') + data);
+        lo = lo === undefined ? frame : Math.min(lo, frame);
+      }
     }
     p.h = keep.join('');
+    p.lo = lo;
   }
 
   onInput(m, msg, now) {
@@ -851,6 +864,8 @@ export class Lasting {
     const frame = int(msg.frame, -1), raw = fromHex(String(msg.data ?? '')) ?? new Uint8Array(0);
     if (frame < 0 || raw.length !== this.room.bytes) return send(m.ws, { op: 'error', code: E_PARAM, text: 'bad input' });
     if (frame > m.d.highest + AHEAD_MAX || frame > 0xFFFF) return send(m.ws, { op: 'error', code: E_PARAM, text: 'frame too far ahead' });
+    if (frame <= m.d.highest) return;          // sent before: a machine sends each frame once, in order (netplay.c,
+                                               // run-ahead too), so a repeat is a fault: ignored
     m.d.highest = Math.max(m.d.highest, frame);
     m.d.lastInputAt = this.room.lastInput = now;
     if (!m.d.nonzero && this.module.playersNonzero(raw)) m.d.nonzero = true;
@@ -869,6 +884,12 @@ export class Lasting {
     this.sendInput(e.slot, frame, toHex(raw), e);
     this.advanceMarkers();
     for (const x of paced) this.release(x);
+    for (const x of paced) {
+      if (!x.gone && this.byOrder(x.order)?.d.pace?.over) {
+        this.lose(x, now, 'stall');             // held reached HELD_MAX: dropped and out, as a stall
+        if (this.closed) return;
+      }
+    }
   }
 
   onHash(m, msg, now) {
