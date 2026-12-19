@@ -88,13 +88,13 @@ export function platformOf(request, url) {
   return 'other';
 }
 
-/** An MZPico card that keeps up without its Z80: a User-Agent token netq/<n>, n >= 1
- * ("MZPico/v0.6.1 netq/1"). Its firmware stores what arrives as it arrives, so its input
+/** An MZPico card that keeps up without its Z80: a User-Agent token netq/<n>, n 1..999 (one to three digits)
+ * ("MZPico/v0.7.0 netq/1"). Its firmware stores what arrives as it arrives, so its input
  * lines are not paced (net-rooms.js PACED). Anything else, a bare "MZPico" included
  * (firmware up to v0.6.0, 10 lines), is paced. */
 export function keepsUpOf(request) {
   const ua = request.headers.get('User-Agent') ?? '';
-  return /^MZPico/.test(ua) && ua.split(/\s+/).some((t) => { const m = /^netq\/(\d+)$/.exec(t); return !!m && Number(m[1]) >= 1; });
+  return /^MZPico/.test(ua) && ua.split(/\s+/).some((t) => { const m = /^netq\/([0-9]{1,3})$/.exec(t); return !!m && Number(m[1]) >= 1; });
 }
 
 const COUNT = `INSERT INTO metrics_daily (day, metric, key, value) VALUES (?, ?, ?, ?)

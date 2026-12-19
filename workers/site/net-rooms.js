@@ -835,11 +835,21 @@ export class Lasting {
     const h = this.hi(e);
     if (e.slot === 0) p.n = Math.max(p.n, h - p.hd);   // the host: its own delay byte of its highest frame
     else {
+      // A joiner at step M (dealing frame M) sends its frames up to M + the delay it follows there, the host's
+      // byte of frame M - 1 (netplay.c: one frame, two going up, none going down). So it deals M for certain
+      // only once its highest reaches that and that frame is new at step M: after a delay decrease steps send
+      // nothing and tell nothing, and the estimate stays at the last step that sent (a frame behind at most,
+      // never ahead). p.r: the highest the step it deals sends (relay.py's reach)
+      let reach = p.r ?? p.n + (this.delayAt(p, p.n - 1) ?? p.hd), n = p.n;
       for (;;) {
-        const d = this.delayAt(p, p.n);
-        if (d == null || p.n + 1 + d > h) break;
-        p.n++;
+        const d = this.delayAt(p, n);
+        if (d == null) break;
+        n++;
+        if (n + d <= reach) continue;            // step n sends nothing: no evidence of it (yet)
+        if (n + d > h) break;
+        p.n = n; reach = n + d;
       }
+      p.r = reach;
     }
     const cut = p.n - 2 - p.db;                  // the delays it can no longer ask for
     if (cut > 0) { p.ds = p.ds.slice(cut); p.db += cut; }
