@@ -97,6 +97,8 @@ export class GameModule {
   scoreText(m) { return ''; }
   score(room, end) { return 'MATCH OVER'; }
   playersNonzero(data) { return data.some((x) => x !== 0); }
+  /** the delay the host's input says (the machines follow it), null: it says none */
+  delayOf(data) { return null; }
 
   setup(room) {
     const r = room.room;
@@ -167,6 +169,7 @@ export class BomberNet extends GameModule {
   modeShort(mode) { return mode === 1 ? 'DM' : 'CO'; }
   scoreText(m) { return m.d.scores.join(' '); }
   playersNonzero(data) { return data.slice(0, 3).some((x) => x !== 0); }   // byte 3: the figures or the delay
+  delayOf(data) { return data.length > 3 && data[3] >= 1 && data[3] <= 8 ? data[3] : null; }   // (the host's ADAPT_BYTE)
 
   /** END: 83, frame lo, hi, hash lo, hi, mode, stage, 4 x (wins, score lo, score hi) */
   score(room, end) {

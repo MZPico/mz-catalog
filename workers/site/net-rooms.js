@@ -44,6 +44,20 @@ const LOBBY_VERSION = 1;
 const DELAY_MAX = 8;                        // the match delay at most (SETUP)
 const AHEAD_MAX = 16;                       // an input at most this far past the member's highest frame
 const HISTORY = 256;
+// The MZPico card (its firmware's src/net_relay.hpp) buffers 10 relay lines and drops any more. It empties
+// that buffer only when the MZ-800 gives it a command, and the MZ gives none while it draws a stage. The
+// other machines may send inputs up to twice the delay + 1 frames past the frame the MZ deals. With two of
+// them that filled the buffer at a match's start: the card lost a frame for good, everybody froze, and the MZ
+// said CONNECTION LOST. So the relay paces the input lines to such a machine (release): it gets the others'
+// lines for frame F only once it deals frame F - paceAhead or later, paceAhead chosen so that
+// (machines - 1) x (paceAhead + 1) lines, all it may be sent between two commands, stay under 10. It deals the
+// frame N for which its own highest frame is N + its delay (the host's delay byte, as it follows it). The cost:
+// a round trip over paceAhead frames (117 ms in a room of four) makes the MZ wait. (relay.py the same.) Held
+// lines are kept in memory only: after a reload the lines go unpaced
+const PACED = new Set(['mz-800', 'mz-800-emulator']);   // the platforms paced so (on a JSON-lines connection)
+const PACE_LINES = 9;                       // input lines it may have on its way or unread at most
+const PACE_SILENT_MS = 3000;                // a paced member silent this long with lines held: those up to its own
+                                            // highest go (it needs none past it), whatever the estimate
 const FLAGS_WAIT_MS = 2000;                 // the countdown waits at most this long for FLAGS to be acknowledged
 const IDLE_SAVE_MS = 60 * 1000;             // the idle time is written at most this often
 const ALARM_MIN_MS = 250;                   // a deadline already due is checked this soon
@@ -113,6 +127,10 @@ export class Lasting {
     this.dead = new Set();                  // sockets removed from the room (closed by the relay or by the peer)
     this.closing = new Map();               // a machine the host removed -> when it is dropped
     this.markers = new Map();               // a gone entry's order -> its next marker frame
+    this.paced = new Map();                 // a paced entry's order -> { held: [[frame, line]], dealing } (release)
+    this.delays = new Map();                // the match's host delay byte per frame (paced members)
+    this.hostDelay = 3;
+    this.paceAhead = 8;
     this.hashes = new Map();                // frame -> { slot: hash }
     this.hashHigh = -1;
     this.alarmAt = null;
@@ -275,6 +293,10 @@ export class Lasting {
       // the silence check: the latest last input of the members ahead of the lowest, plus GONE_S.
       // All level, nobody can be lost before one of them sends again: now plus GONE_S at the earliest
       // (the design's "oldest last-seen plus 5 s", which once past would have the alarm poll)
+      for (const e of r.roster) {                  // a paced member silent with lines held (release)
+        const p = this.paced.get(e.order);
+        if (p && p.held.length && !e.gone) ds.push(this.seen(e) + PACE_SILENT_MS);
+      }
       const act = r.roster.filter((e) => !e.gone && !e.ended);
       if (act.length >= 2) {
         const his = act.map((e) => this.hi(e)), low = Math.min(...his), top = Math.max(...his);
@@ -685,6 +707,14 @@ export class Lasting {
       const m = this.byOrder(e.order);
       if (!e.gone && m) send(m.ws, { op: 'start', seed, frame: 0, mask });
     }
+    this.delays = new Map();
+    this.hostDelay = r.delay;
+    this.paceAhead = Math.max(1, Math.floor(PACE_LINES / Math.max(1, r.roster.length - 1)) - 1);   // 2 machines: 8, 3: 3, 4: 2
+    this.paced = new Map();
+    for (const e of r.roster) {
+      const m = this.byOrder(e.order);
+      if (m && !m.d.bin && PACED.has(m.d.platform)) this.paced.set(e.order, { held: [], dealing: -1 });
+    }
     r.state = RUNNING;
     this.advanceMarkers();
     const first = !r.started;
@@ -708,8 +738,39 @@ export class Lasting {
     for (const e of this.room.roster) {
       if (e === exclude || e.gone) continue;
       const m = this.byOrder(e.order);
-      if (m && m.d.inMatch) send(m.ws, m.d.bin ? blob : text);
+      if (!m || !m.d.inMatch) continue;
+      const p = this.paced.get(e.order);
+      if (p && (p.held.length || frame > p.dealing + this.paceAhead)) {
+        p.held.push([frame, text]);
+        this.release(e);
+      } else send(m.ws, m.d.bin ? blob : text);
     }
+  }
+
+  /** the delay a machine follows after dealing frame (the room's before frame 0); null: not known yet */
+  delayAt(frame) {
+    if (frame < 0) return this.room.delay;
+    if (this.delays.has(frame)) return this.delays.get(frame);
+    const host = this.room.roster.find((e) => e.slot === 0);
+    if (!host || host.gone || frame <= this.hi(host)) return this.hostDelay;   // (the host gone: the delay kept)
+    return null;
+  }
+
+  /** a paced member's held lines up to the frame it deals + paceAhead (force: up to its own highest) */
+  release(e, force = false) {
+    const p = this.paced.get(e.order), m = this.byOrder(e.order);
+    if (!p || !m) return;
+    const h = this.hi(e);
+    for (;;) {
+      const d = this.delayAt(p.dealing);
+      if (d == null || p.dealing + 1 + d > h) break;
+      p.dealing++;
+    }
+    const upto = Math.max(force ? h : -1, p.dealing + this.paceAhead);
+    if (!p.held.some(([f]) => f <= upto)) return;
+    const out = p.held.filter(([f]) => f <= upto);
+    p.held = p.held.filter(([f]) => f > upto);
+    for (const [, line] of out) send(m.ws, line);
   }
 
   onInput(m, msg, now) {
@@ -721,8 +782,16 @@ export class Lasting {
     m.d.highest = Math.max(m.d.highest, frame);
     m.d.lastInputAt = this.room.lastInput = now;
     if (!m.d.nonzero && this.module.playersNonzero(raw)) m.d.nonzero = true;
+    if (e.slot === 0 && this.paced.size && !this.delays.has(frame)) {   // the host's delay byte (the game's module reads it)
+      const d = this.module.delayOf(raw);
+      if (d != null) this.hostDelay = d;
+      this.delays.set(frame, this.hostDelay);
+      const low = Math.min(...[...this.paced.values()].map((p) => p.dealing)) - 2;
+      for (const f of this.delays.keys()) if (f < low) this.delays.delete(f);
+    }
     this.sendInput(e.slot, frame, toHex(raw), e);
     this.advanceMarkers();
+    for (const x of this.room.roster) if (!x.gone && this.paced.has(x.order)) this.release(x);
   }
 
   onHash(m, msg, now) {
@@ -938,7 +1007,13 @@ export class Lasting {
     }
     this.silence(now);
     if (this.closed) return;
-    if (r.state === RUNNING || r.state === ENDING) this.goneCheck(now);
+    if (r.state === RUNNING || r.state === ENDING) {
+      for (const e of r.roster) {
+        const p = this.paced.get(e.order);
+        if (p && p.held.length && !e.gone && now - this.seen(e) >= PACE_SILENT_MS) this.release(e, true);
+      }
+      this.goneCheck(now);
+    }
     if (this.closed) return;
     if (r.state === LOBBY) {
       if (now - r.idleFrom >= S.idle) return this.closeRoom();
