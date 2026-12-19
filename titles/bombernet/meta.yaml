@@ -2,8 +2,8 @@ title: "BomberNet"
 web: true
 network: true
 rooms: { game: 16974, build: 2048 }   # the relay's open rooms on the title page; build = the browser build's BUILD_ID (0x0800): npm run validate checks it against /bombernet/'s page
-version: "0.4.0-rc1"
-release: https://github.com/MZPico/BomberNet/releases/tag/v0.4.0-rc1
+version: "0.4.0-rc2"
+release: https://github.com/MZPico/BomberNet/releases/tag/v0.4.0-rc2
 play: /bombernet/                       # the game compiled to WebAssembly (BomberNet c/platform/web), not the emulated MZ-800
 year: 2026
 publisher: "MZPico"
@@ -14,12 +14,12 @@ original:
 machine: mz-700
 genre: [game]
 files:
-  - path: bombernet-0.4.0-rc1-mz800.mzf
+  - path: bombernet-0.4.0-rc2-mz800.mzf
     kind: standard
     note: "The Sharp MZ-800 build (the MZ-700 plays locally); online rooms need an MZPico with a Pico W and Wi-Fi enabled, or a Unicard with the NET firmware and a relay of your own. Test build: set [cloud] net_relay = staging.mzpico.com, net_port = 80 in mzpico.ini, or you reach the production relay."
 description:
   en: |
-    Test build: BomberNet 0.4.0-rc1, a release candidate of 0.4.0 that plays on the staging relay
+    Test build: BomberNet 0.4.0-rc2, a release candidate of 0.4.0 that plays on the staging relay
     (staging.mzpico.com), not in the production rooms.
 
     Hudson Soft's 1983 Bomber Man for the Sharp MZ-700, taken apart and rebuilt as one
@@ -36,7 +36,7 @@ description:
     one player chooses HOST and gets a four-letter room code; the others choose JOIN and
     type it in. Source, documents and the releases: github.com/MZPico/BomberNet.
   cs: |
-    Testovací sestavení: BomberNet 0.4.0-rc1, kandidát na vydání 0.4.0, který hraje přes testovací
+    Testovací sestavení: BomberNet 0.4.0-rc2, kandidát na vydání 0.4.0, který hraje přes testovací
     relay (staging.mzpico.com), ne v ostrých místnostech.
 
     Bomber Man od Hudson Softu z roku 1983 pro Sharp MZ-700, rozebraný a znovu postavený
@@ -53,7 +53,7 @@ description:
     dostane čtyřpísmenný kód místnosti; ostatní zvolí JOIN a kód zadají. Zdrojové kódy,
     dokumenty a vydání: github.com/MZPico/BomberNet.
   de: |
-    Testversion: BomberNet 0.4.0-rc1, ein Release Candidate von 0.4.0, der über das Staging-Relay
+    Testversion: BomberNet 0.4.0-rc2, ein Release Candidate von 0.4.0, der über das Staging-Relay
     (staging.mzpico.com) spielt, nicht in den Räumen des Produktivbetriebs.
 
     Hudson Softs Bomber Man von 1983 für den Sharp MZ-700, auseinandergenommen und als ein
@@ -71,7 +71,7 @@ description:
     Buchstaben; die anderen wählen JOIN und tippen ihn ein. Quelltext, Dokumente und die
     Veröffentlichungen: github.com/MZPico/BomberNet.
   ja: |
-    テスト版: BomberNet 0.4.0-rc1 は 0.4.0 のリリース候補で、本番のルームではなくステージング用
+    テスト版: BomberNet 0.4.0-rc2 は 0.4.0 のリリース候補で、本番のルームではなくステージング用
     リレー (staging.mzpico.com) で遊びます。
 
     1983 年にハドソンが Sharp MZ-700 向けに出したボンバーマンを解析し、10 機種で動く 1 本の
@@ -120,7 +120,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/mz-800.md
     name: "Sharp MZ-800"
     files:
-      - { path: bombernet-0.4.0-rc1-mz800.mzf, label: ".mzf" }
+      - { path: bombernet-0.4.0-rc2-mz800.mzf, label: ".mzf" }
     needs:
       en: "A Sharp MZ-800; an MZPico loads it straight from this catalog. The MZ-700 plays locally."
       cs: "Sharp MZ-800; MZPico ho nahraje přímo z tohoto katalogu. Na MZ-700 se hraje bez sítě."
@@ -145,7 +145,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/zx-spectrum-48k.md
     name: "ZX Spectrum 48K"
     files:
-      - { path: bombernet-0.4.0-rc1-zx-spectrum-48k.tap, label: ".tap" }
+      - { path: bombernet-0.4.0-rc2-zx-spectrum-48k.tap, label: ".tap" }
     needs:
       en: "A ZX Spectrum 48K or larger; LOAD \"\" (on a Spectranext choose 48 BASIC first). Also runs in FuseX."
       cs: "ZX Spectrum 48K nebo větší; LOAD \"\" (na Spectranextu nejdřív zvolte 48 BASIC). Běží i ve FuseX."
@@ -165,7 +165,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/element-zx-128k-esp01.md
     name: "eLeMeNt ZX, 128K mode, with an ESP-01"
     files:
-      - { path: bombernet-0.4.0-rc1-zx-spectrum-128k-esp01.tap, label: ".tap" }
+      - { path: bombernet-0.4.0-rc2-zx-spectrum-128k-esp01.tap, label: ".tap" }
     needs:
       en: "An eLeMeNt ZX board in its ZX Spectrum 128K mode, with its ESP-01 Wi-Fi module. Milan Stava's port; written for the MB03+ interface too, untried there."
       cs: "Deska eLeMeNt ZX v režimu ZX Spectrum 128K s jejím Wi-Fi modulem ESP-01. Port Milana Stavy; psaný i pro rozhraní MB03+, tam nevyzkoušený."
@@ -213,8 +213,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amstrad-cpc.md
     name: "Amstrad CPC"
     files:
-      - { path: bombernet-0.4.0-rc1-amstrad-cpc.dsk, label: "disk image" }
-      - { path: bombernet-0.4.0-rc1-amstrad-cpc.cpc, label: "program" }
+      - { path: bombernet-0.4.0-rc2-amstrad-cpc.dsk, label: "disk image" }
+      - { path: bombernet-0.4.0-rc2-amstrad-cpc.cpc, label: "program" }
     needs:
       en: "A CPC 464 or larger, 64 KB; run the program from the disk."
       cs: "CPC 464 nebo větší, 64 KB; program se spouští z disku."
@@ -234,7 +234,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-xl.md
     name: "Atari XL/XE"
     files:
-      - { path: bombernet-0.4.0-rc1-atari-xl.xex, label: ".xex" }
+      - { path: bombernet-0.4.0-rc2-atari-xl.xex, label: ".xex" }
     needs:
       en: "An Atari XL/XE with 64 KB; load the .xex from a disk or a FujiNet."
       cs: "Atari XL/XE s 64 KB; .xex se nahrává z disku nebo z FujiNetu."
@@ -259,8 +259,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/c64.md
     name: "Commodore 64"
     files:
-      - { path: bombernet-0.4.0-rc1-c64.d64, label: "disk image" }
-      - { path: bombernet-0.4.0-rc1-c64.prg, label: "program" }
+      - { path: bombernet-0.4.0-rc2-c64.d64, label: "disk image" }
+      - { path: bombernet-0.4.0-rc2-c64.prg, label: "program" }
     needs:
       en: "Any Commodore 64, PAL or NTSC."
       cs: "Jakýkoli Commodore 64, PAL i NTSC."
@@ -280,8 +280,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amiga.md
     name: "Amiga"
     files:
-      - { path: bombernet-0.4.0-rc1-amiga.adf, label: "bootable floppy" }
-      - { path: bombernet-0.4.0-rc1-amiga, label: "program" }
+      - { path: bombernet-0.4.0-rc2-amiga.adf, label: "bootable floppy" }
+      - { path: bombernet-0.4.0-rc2-amiga, label: "program" }
     needs:
       en: "Any Amiga with Kickstart 2.04 or later, 512 KB of chip RAM (1 MB in all recommended); the floppy boots."
       cs: "Jakákoli Amiga s Kickstartem 2.04 a novějším, 512 KB chip RAM (doporučen 1 MB celkem); disketa je bootovací."
@@ -301,8 +301,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-st.md
     name: "Atari ST"
     files:
-      - { path: bombernet-0.4.0-rc1-atari-st.st, label: "bootable floppy" }
-      - { path: bombernet-0.4.0-rc1-atari-st.prg, label: "program" }
+      - { path: bombernet-0.4.0-rc2-atari-st.st, label: "bootable floppy" }
+      - { path: bombernet-0.4.0-rc2-atari-st.prg, label: "program" }
     needs:
       en: "An ST, STE, Mega ST or Mega STE with 512 KB or more and a colour monitor; the floppy boots. Also runs in Hatari."
       cs: "ST, STE, Mega ST nebo Mega STE s 512 KB nebo více a barevným monitorem; disketa je bootovací. Běží i v Hatari."
@@ -322,8 +322,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/pc-dos.md
     name: "IBM PC (DOS)"
     files:
-      - { path: bombernet-0.4.0-rc1-pc-dos.exe, label: "program" }
-      - { path: bombernet-0.4.0-rc1-pc-dos.img, label: "floppy image" }
+      - { path: bombernet-0.4.0-rc2-pc-dos.exe, label: "program" }
+      - { path: bombernet-0.4.0-rc2-pc-dos.img, label: "floppy image" }
     needs:
       en: "Any PC from an 8088 up, DOS 3 or FreeDOS; CGA, EGA or VGA; PC speaker, AdLib or Sound Blaster. BOMBER /? lists the switches."
       cs: "Jakékoli PC od 8088 výš, DOS 3 nebo FreeDOS; CGA, EGA nebo VGA; PC speaker, AdLib nebo Sound Blaster. BOMBER /? vypíše přepínače."
