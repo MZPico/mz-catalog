@@ -72,7 +72,7 @@ const RTT_MAX_MS = 2000;                    // a longer round trip sample counts
 const DEFAULT_RTT_MS = 180;                 // a member without a round-trip sample: the default delay 3
 const REMOVED_SHOW_MS = 2000;               // a machine the host removed reads why for this long, then it is dropped
 const ARM_MS = 250;                         // a removal armed is confirmed no sooner than this, and only once the host
-                                            // has acknowledged the arm (it was on its screen)
+                                            // has acknowledged the arm's drawing (d.drawing)
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
@@ -111,7 +111,11 @@ export function memberData(a, slot, order, now) {
     keys: 0, lastSeen: now, lastKey: now,
     inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
     cursor: CUR_MODE, armed: false,             // the host's lobby, a menu: its cursor, a removal armed (hostKeys),
-    armAt: 0, armNumber: null,                  // when, and the arm's FLAGS' message number once sent
+    // a change of the host's menu that a LEFT or RIGHT must not act on before the host saw it (an arm, or the
+    // cursor moved by a machine leaving): 1 marked, 2 its rows computed, 0 all of them sent; then drawnNumber
+    // is the last message that drew it, and the host's KEYS acknowledging it means it saw it. lrHold: LEFT and
+    // RIGHT wait for the drawing (the cursor moved)
+    drawing: 0, drawnAt: 0, drawnNumber: null, lrHold: false,
     highest: -1, lastInputAt: 0, nonzero: false,
   };
 }
@@ -198,11 +202,15 @@ export class Lasting {
   /** the other machine the host m's cursor is on, if any */
   aimed(m) { const c = this.cursorOf(m); return c < 0 ? null : this.list.find((x) => x !== m && x.d.order === c) ?? null; }
   /** the host m arms a removal; meanwhile its BREAK comes here (FLAGS) and only disarms it */
-  armRemoval(m, now) { Object.assign(m.d, { armed: true, armAt: now, armNumber: null }); this.queue(m, [DN_FLAGS, FLAG_BREAK], 'arm'); }
-  /** the host m's armed removal may be confirmed: ARM_MS after the arm, and the arm's FLAGS acknowledged (sent
-   * with REMOVE MACHINE n, so that was on its screen): a double tap, a bouncing stick or a second press meant for
-   * MODE only arms */
-  armSeen(m, now) { const d = m.d; return now - (d.armAt ?? 0) >= ARM_MS && d.armNumber != null && d.acked > d.armNumber; }
+  armRemoval(m, now) { m.d.armed = true; this.queue(m, [DN_FLAGS, FLAG_BREAK]); this.drawMark(m, now); }
+  /** a menu change the host must see before a LEFT or RIGHT acts on it */
+  drawMark(m, now) { Object.assign(m.d, { drawing: 1, drawnAt: now, drawnNumber: null }); }
+  /** the last drawMark's change is on the host's screen: all of its messages acknowledged, ARM_MS after it */
+  drawn(m, now) { const d = m.d; return !d.drawing && d.drawnNumber != null && d.acked > d.drawnNumber && now - (d.drawnAt ?? 0) >= ARM_MS; }
+  /** the host m's armed removal may be confirmed: ARM_MS after the arm, and every message that drew it (its
+   * FLAGS, then the lines of REMOVE and REMOVE MACHINE n) acknowledged, so that it was on the host's screen: a
+   * double tap, a bouncing stick, a second press meant for MODE or one while the host's window was full only arms */
+  armSeen(m, now) { return this.drawn(m, now); }
   disarmRemoval(m) { if (m.d.armed) { m.d.armed = false; this.queue(m, [DN_FLAGS, 0]); } }
 
   /** the member's last sign of life: any message, or the IDLE the runtime answered */
@@ -419,6 +427,8 @@ export class Lasting {
       this.disarmRemoval(host);
       const others = this.list.filter((x) => x !== host).map((x) => x.d.order);
       host.d.cursor = others.length ? others[Math.min(keep, others.length - 1)] : CUR_MODE;
+      this.drawMark(host, now);                // a LEFT or RIGHT on its way must not act on the new row (MODE:
+      host.d.lrHold = true;                    // the mode) before the host saw it
     }
     this.postMembers();
     this.idleReset(now);
@@ -554,6 +564,10 @@ export class Lasting {
       return;
     }
     if (!(edge & (K_LEFT | K_RIGHT))) return;
+    if (d.lrHold) {                            // the cursor moved by a machine leaving, not seen yet: nothing
+      if (!this.drawn(m, now)) return;
+      d.lrHold = false;
+    }
     const x = this.aimed(m);
     if (cur === CUR_MODE) r.mode ^= 1;
     else if (cur === CUR_LISTED) r.listed = !r.listed;
@@ -643,8 +657,13 @@ export class Lasting {
       if (hex === '00') d.sentAt[number] = now;
       d.sent++;
       if (tag === 'flags') d.flagsNumber = number;
-      else if (tag === 'arm') d.armNumber = number;
       else if (tag === 'setup') d.setupSent = true;
+    }
+    const want = m.want;
+    if (d.drawing === 2 && want && !d.outbox.length && !d.inMatch
+        && want.every((w, i) => d.rows[i] && d.rows[i][0] === w[0] && d.rows[i][1] === w[1])) {
+      d.drawing = 0;
+      d.drawnNumber = d.sent - 1;              // (the change's last line, or its FLAGS, is in)
     }
   }
 
@@ -1150,7 +1169,10 @@ export class Lasting {
       this.step(now);
       if (this.closed) return;
       for (const m of this.list) {
-        if (m.d.hello && !m.d.inMatch) m.want = this.module.rows(this, m, now);
+        if (m.d.hello && !m.d.inMatch) {
+          m.want = this.module.rows(this, m, now);
+          if (m.d.drawing === 1) m.d.drawing = 2;   // (the change is in want: flush may complete it)
+        }
         this.flush(m, now);
       }
     }
