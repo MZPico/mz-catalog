@@ -58,7 +58,8 @@ const HISTORY = 256;
 // own delay byte there. The cost: a round trip over paceAhead frames (176 ms in a room of four) makes the MZ
 // wait. (relay.py the same.) The pacing's state is in the paced member's attachment (d.pace: the frame it
 // deals, the host's delay bytes from the frame before it, the held lines packed, 13 characters each for
-// BomberNet's 4 bytes), so a reload loses nothing
+// BomberNet's 4 bytes), so a reload loses nothing. A card whose User-Agent says netq/1 (firmware with the
+// 4 KB inbound ring, net.js keepsUpOf) keeps up by itself and is not paced; anything else is
 const PACED = new Set(['mz-800', 'mz-800-emulator']);   // the platforms paced so (on a JSON-lines connection)
 const PACE_LINES = 9;                       // input lines it may have unread at most
 const PACE_SILENT_MS = 3000;                // a paced member silent this long with lines held for frames up to its
@@ -103,7 +104,7 @@ const send = (ws, data) => { try { ws.send(typeof data === 'string' || data inst
 /** A fresh member's attachment (kind 'L'); `a` is the socket's handshake attachment. */
 export function memberData(a, slot, order, now) {
   return {
-    kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, game: a.game, code: a.code, create: !!a.create,
+    kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, netq: !!a.netq, game: a.game, code: a.code, create: !!a.create,
     addr: a.addr ?? a.lim ?? null,              // the join limit's hash of its address (a removal blocks it)
     hello: false, version: 0, local: 1, scores: [0], name: '',
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
@@ -739,7 +740,7 @@ export class Lasting {
     }
     for (const e of r.roster) {                // n: the frame it deals; ds: the host's delay byte per frame from
       const m = this.byOrder(e.order);         // db on, hd the latest; h: held lines (pace, release)
-      if (m) m.d.pace = !m.d.bin && PACED.has(m.d.platform) ? { n: -1, db: 0, ds: '', hd: r.delay, h: '' } : undefined;
+      if (m) m.d.pace = !m.d.bin && PACED.has(m.d.platform) && !m.d.netq ? { n: -1, db: 0, ds: '', hd: r.delay, h: '' } : undefined;
     }
     r.state = RUNNING;
     this.advanceMarkers();

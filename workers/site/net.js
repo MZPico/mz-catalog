@@ -88,6 +88,15 @@ export function platformOf(request, url) {
   return 'other';
 }
 
+/** An MZPico card that keeps up without its Z80: a User-Agent token netq/<n>, n >= 1
+ * ("MZPico/v0.6.1 netq/1"). Its firmware stores what arrives as it arrives, so its input
+ * lines are not paced (net-rooms.js PACED). Anything else, a bare "MZPico" included
+ * (firmware up to v0.6.0, 10 lines), is paced. */
+export function keepsUpOf(request) {
+  const ua = request.headers.get('User-Agent') ?? '';
+  return /^MZPico/.test(ua) && ua.split(/\s+/).some((t) => { const m = /^netq\/(\d+)$/.exec(t); return !!m && Number(m[1]) >= 1; });
+}
+
 const COUNT = `INSERT INTO metrics_daily (day, metric, key, value) VALUES (?, ?, ?, ?)
   ON CONFLICT (day, metric, key) DO UPDATE SET value = value + excluded.value`;
 
@@ -319,7 +328,7 @@ export class NetRoom {
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
-    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, perm, lim, addr, platform: platformOf(request, url) });
+    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, perm, lim, addr, platform: platformOf(request, url), netq: keepsUpOf(request) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
