@@ -950,7 +950,7 @@ export class Lasting {
     const hs = this.hashes.get(frame) ?? {};
     const live = this.room.roster.filter((x) => !x.gone && this.byOrder(x.order)?.d.inMatch);
     if (!force && now - at < DESYNC_WAIT_MS && !live.every((x) => x.slot in hs)) return;
-    this.desyncReport(frame, now);
+    try { this.desyncReport(frame, now); } catch (err) { console.error('desync report:', err?.stack ?? String(err)); }   // (never in the void's way)
     for (const x of live) send(this.byOrder(x.order).ws, { op: 'desync', frame });
     this.h.tallyLater(['net-problem', 'desync']);
     this.backToLobby(now, 'DESYNC - MATCH VOID', 'desync');
@@ -970,10 +970,12 @@ export class Lasting {
       return { slot: e.slot, platform, ua: d?.ua ?? '-', mode, gone: !!e.gone, hash: hs[e.slot] ?? null,
                prev: ph[e.slot] ?? null };
     });
-    const odd = desyncOdd(hs), oddPlatform = slots.find((x) => x.slot === odd)?.platform ?? 'none';
+    // the odd slot, named only with every machine still playing's hash in; else none, and how many are missing
+    const missing = r.roster.filter((e) => !e.gone && this.byOrder(e.order)?.d.inMatch && !(e.slot in hs)).length;
+    const odd = missing ? null : desyncOdd(hs), oddPlatform = slots.find((x) => x.slot === odd)?.platform ?? 'none';
     const mix = slots.map((x) => x.platform).sort().join(' ');
     const report = { code: r.code, match: r.matches ?? 0, frame, prevFrame: prev >= 0 ? prev : null, delay: this.hostDelay ?? r.delay,
-                     lobbyDelay: r.delay, odd, slots };
+                     lobbyDelay: r.delay, odd, missing, slots };
     console.log('desync', JSON.stringify(report));
     this.h.tallyLater(['net-desync', `${oddPlatform} ${frameBucket(frame)}`], ['net-desync-mix', mix]);
     this.h.desyncLater?.(report, now, DESYNC_ROWS);
@@ -1056,6 +1058,7 @@ export class Lasting {
   }
 
   finish(now) {
+    if (this.desync) return this.desyncCheck(now, true);   // (never scored while a desync waits)
     const r = this.room;
     if (!r.roster.some((e) => e.seated && !e.gone)) return this.backToLobby(now, 'NOBODY LEFT - MATCH VOID', 'nobody left');
     const ends = r.roster.filter((e) => !e.gone && e.end).map((e) => fromHex(e.end));
@@ -1130,7 +1133,12 @@ export class Lasting {
       if (this.closed) return;
       this.sendStart(now);
     }
-    if ((r.state === RUNNING || r.state === ENDING) && this.desync) this.desyncCheck(now);
+    if ((r.state === RUNNING || r.state === ENDING) && this.desync) {
+      // a desync waits for its hashes: nothing else ends the match meanwhile (an END's deadline, which would
+      // lose the silent machines and score it, ends it as the desync now)
+      this.desyncCheck(now, r.state === ENDING && now >= r.endBy);
+      if (this.desync) return;
+    }
     if (r.state === RUNNING || r.state === ENDING) {
       if (!r.roster.some((e) => e.seated && !e.gone)) this.backToLobby(now, 'NOBODY LEFT - MATCH VOID', 'nobody left');
       else if (r.state === ENDING && r.roster.every((e) => e.gone || e.ended)) this.finish(now);

@@ -254,11 +254,13 @@ export class NetRoom {
   desyncLater(report, now, keep) {
     if (!this.env.STATS) return;
     const db = this.env.STATS;
-    db.batch([
-      db.prepare('INSERT INTO net_desyncs (at, game, code, match, frame, delay, odd, slots) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(now, this.room?.game ?? 0, report.code, report.match, report.frame, report.delay, report.odd, JSON.stringify(report)),
-      db.prepare('DELETE FROM net_desyncs WHERE id <= (SELECT id FROM net_desyncs ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(keep),
-    ]).catch((err) => console.error('net desync row:', String(err)));
+    try {                                       // (a throw here, prepare or bind, must not keep the match from its void)
+      db.batch([
+        db.prepare('INSERT INTO net_desyncs (at, game, code, match, frame, delay, odd, slots) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(now, this.room?.game ?? 0, report.code, report.match, report.frame, report.delay, report.odd, JSON.stringify(report)),
+        db.prepare('DELETE FROM net_desyncs WHERE id <= (SELECT id FROM net_desyncs ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(keep),
+      ]).catch((err) => console.error('net desync row:', String(err)));
+    } catch (err) { console.error('net desync row:', String(err)); }
   }
 
   async save() {
