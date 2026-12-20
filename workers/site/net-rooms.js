@@ -67,6 +67,11 @@ const RUNAHEAD = new Set(['browser', 'pc-dos', 'amiga', 'atari-st']);
 const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' hashes of that frame awaited this long at
                                             // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
 const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports
+// A desync's replay record (desyncReplay): every slot's input bytes as the relay passed them on (markers
+// included) for the match's first REPLAY_FRAMES frames, with the seed, the SETUP and the gone events, so that
+// BomberNet's tools/desync_replay.py can run the match offline and say which machine's hash is the right one.
+// Kept in memory only: a reload during the match loses it (the report then says replay null). As relay.py
+const REPLAY_FRAMES = 128;
 
 /** the slot whose hash is the only one of its value, all the others agreeing (three hashes or more), else null */
 export function desyncOdd(hs) {
@@ -166,6 +171,7 @@ export class Lasting {
     this.hashHigh = -1;
     this.desync = null;                     // a desync seen: { frame, at }; the others' hashes awaited (desyncCheck)
     this.hostDelay = null;                  // the host's delay byte, its latest (a desync's report)
+    this.replay = null;                     // the match's replay record since its start (desyncReplay); null: none
     this.alarmAt = null;
     this.closed = false;
     this.list = [];
@@ -778,6 +784,7 @@ export class Lasting {
     this.hashHigh = -1;
     this.desync = null;
     this.hostDelay = r.delay;
+    this.replay = { seed, setup: toHex(this.module.setup(this)), inputs: [], gone: [] };
     r.matches = (r.matches ?? 0) + 1;          // (a desync report's match number)
     r.lastInput = r.seenFloor = r.startedAt = now;
     for (const e of r.roster) {
@@ -807,6 +814,11 @@ export class Lasting {
 
   sendInput(slot, frame, data, exclude = null) {
     const text = JSON.stringify({ op: 'input', frame, slot, data });
+    if (this.replay && frame < REPLAY_FRAMES) {  // (each frame once per slot: a repeat never gets here)
+      const rows = this.replay.inputs;
+      while (rows.length <= frame) rows.push({});
+      rows[frame][slot] = data;
+    }
     const blob = new Uint8Array([slot, frame & 0xFF, (frame >> 8) & 0xFF, ...fromHex(data)]);
     for (const e of this.room.roster) {
       if (e === exclude || e.gone) continue;
@@ -975,10 +987,26 @@ export class Lasting {
     const odd = missing ? null : desyncOdd(hs), oddPlatform = slots.find((x) => x.slot === odd)?.platform ?? 'none';
     const mix = slots.map((x) => x.platform).sort().join(' ');
     const report = { code: r.code, match: r.matches ?? 0, frame, prevFrame: prev >= 0 ? prev : null, delay: this.hostDelay ?? r.delay,
-                     lobbyDelay: r.delay, odd, missing, slots };
+                     lobbyDelay: r.delay, odd, missing, slots, replay: this.desyncReplay(frame) };
     console.log('desync', JSON.stringify(report));
     this.h.tallyLater(['net-desync', `${oddPlatform} ${frameBucket(frame)}`], ['net-desync-mix', mix]);
     this.h.desyncLater?.(report, now, DESYNC_ROWS);
+  }
+
+  /** what replays the match up to the desync offline (BomberNet tools/desync_replay.py): the seed, the SETUP
+   * (hex), the slots in the match, each frame's input as one hex string, the slots in order (a slot not passed
+   * on for that frame: "-" for each hex digit), for frames 0 .. min(frame, REPLAY_FRAMES - 1), the gone events
+   * [slot, first marker frame, why] and every machine's hash per hashed frame up to the desync's. As relay.py */
+  desyncReplay(frame) {
+    const r = this.room, rp = this.replay;
+    if (!rp) return null;
+    const w = 2 * r.bytes, slots = r.roster.map((e) => e.slot).sort((a, b) => a - b);
+    const n = Math.min(frame + 1, REPLAY_FRAMES, rp.inputs.length);
+    const inputs = rp.inputs.slice(0, n).map((row) => slots.map((s) => row[s] ?? '-'.repeat(w)).join(''));
+    const hashes = {};
+    for (const f of [...this.hashes.keys()].sort((a, b) => a - b)) if (f <= frame) hashes[f] = this.hashes.get(f);
+    return { game: r.game, build: r.build ?? null, seed: rp.seed, setup: rp.setup, bytes: r.bytes, slots, frame, inputs,
+             truncated: frame + 1 > n, gone: rp.gone, hashes };
   }
 
   onEnd(m, b, now) {
@@ -1022,6 +1050,7 @@ export class Lasting {
     e.highest = this.hi(e);
     e.F = e.highest + 1;
     this.markers.set(e.order, e.F);
+    this.replay?.gone.push([e.slot, e.F, why]);
     this.room.seenFloor = now;
     const m = this.byOrder(e.order);
     const platform = m?.d.platform ?? 'other';  // (before a stall's remove)
