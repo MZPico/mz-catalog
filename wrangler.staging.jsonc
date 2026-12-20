@@ -22,7 +22,7 @@
   "vars": { "ZONE_ID": "e335ff5884e852f2f6c333c823d4ef1a", "SITE_HOST": "staging.mzpico.com", "SITE_URL": "https://staging.mzpico.com",
     // the only build the permanent rooms PLAY and CZSK take: BomberNet's BUILD_ID (0x0800). Bump it with each
     // release, together with titles/bombernet/meta.yaml's rooms.build (net-modules.js permanentBuild)
-    "RELAY_PERMANENT_BUILD": "2048" },
+    "RELAY_PERMANENT_BUILD": "2049" },
   "send_email": [{ "name": "REPORT_MAIL" }],
   // Multiplayer relay (workers/site/net.js): one Durable Object per room, SQLite-backed
   // (the only kind on the free plan), reached through /net.
