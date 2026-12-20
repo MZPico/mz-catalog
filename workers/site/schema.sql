@@ -109,3 +109,20 @@ CREATE TABLE IF NOT EXISTS net_rooms (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS net_rooms_alias ON net_rooms (game, alias);
 CREATE INDEX IF NOT EXISTS net_rooms_list ON net_rooms (game, build, listed, updated);
+
+-- A lasting room's desync (net-rooms.js desyncReport), one row each, the last 200 kept (the insert deletes
+-- the older ones): which machine was the odd one out, at which frame. `slots` is the report as JSON: per
+-- slot its platform, User-Agent family, paced / run-ahead / lockstep, its hash of the frame and of the
+-- hashed frame before it. Written only on a desync. (Added after the release of 0.4.0-rc2: apply this
+-- statement by itself to an existing database.)
+CREATE TABLE IF NOT EXISTS net_desyncs (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  at     INTEGER NOT NULL,    -- ms
+  game   INTEGER NOT NULL,
+  code   TEXT    NOT NULL,
+  match  INTEGER NOT NULL,    -- the room's match number
+  frame  INTEGER NOT NULL,
+  delay  INTEGER NOT NULL,    -- the host's input delay then
+  odd    INTEGER,             -- the odd slot, NULL when none stands out
+  slots  TEXT    NOT NULL     -- the report, JSON
+);

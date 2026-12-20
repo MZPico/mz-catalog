@@ -60,7 +60,24 @@ const HISTORY = 256;
 // deals, the host's delay bytes from the frame before it, the held lines packed, 13 characters each for
 // BomberNet's 4 bytes), so a reload loses nothing. A card whose User-Agent says netq/1 (firmware with the
 // 4 KB inbound ring, net.js keepsUpOf) keeps up by itself and is not paced; anything else is
-const PACED = new Set(['mz-800', 'mz-800-emulator']);   // the platforms paced so (on a JSON-lines connection)
+const PACED = new Set(['mz-800', 'mz-800-emulator']);
+// the platforms whose builds run a frame ahead (BomberNet docs/rollback-plan.md), for a desync's report (the
+// 128K build on a Next or an eLeMeNt at turbo runs ahead too, which the relay cannot see: lockstep there)
+const RUNAHEAD = new Set(['browser', 'pc-dos', 'amiga', 'atari-st']);
+const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' hashes of that frame awaited this long at
+                                            // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
+const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports
+
+/** the slot whose hash is the only one of its value, all the others agreeing (three hashes or more), else null */
+export function desyncOdd(hs) {
+  const vals = Object.values(hs);
+  if (vals.length < 3 || new Set(vals).size !== 2) return null;
+  const odd = Object.keys(hs).filter((s) => vals.filter((v) => v === hs[s]).length === 1);
+  return odd.length === 1 ? Number(odd[0]) : null;
+}
+
+/** the frame bucket of a desync's tally: 0-9, 10-99, 100+ */
+export const frameBucket = (f) => (f < 10 ? 'f0-9' : f < 100 ? 'f10-99' : 'f100+');   // the platforms paced so (on a JSON-lines connection)
 const PACE_LINES = 9;                       // input lines it may have unread at most
 const HELD_MAX = 256;                       // lines held for one paced member at most (as HISTORY): a real match holds
                                             // ~14 a peer (its lines reach at most 2 x delay + 1 past the frame the MZ
@@ -108,7 +125,7 @@ const send = (ws, data) => { try { ws.send(typeof data === 'string' || data inst
 /** A fresh member's attachment (kind 'L'); `a` is the socket's handshake attachment. */
 export function memberData(a, slot, order, now) {
   return {
-    kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, netq: !!a.netq, game: a.game, code: a.code, create: !!a.create,
+    kind: 'L', slot, order, bin: !!a.bin, platform: a.platform, netq: !!a.netq, ua: a.ua ?? '-', game: a.game, code: a.code, create: !!a.create,
     addr: a.addr ?? a.lim ?? null,              // the join limit's hash of its address (a removal blocks it)
     hello: false, version: 0, local: 1, scores: [0], name: '',
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
@@ -147,6 +164,8 @@ export class Lasting {
     this.markers = new Map();               // a gone entry's order -> its next marker frame
     this.hashes = new Map();                // frame -> { slot: hash }
     this.hashHigh = -1;
+    this.desync = null;                     // a desync seen: { frame, at }; the others' hashes awaited (desyncCheck)
+    this.hostDelay = null;                  // the host's delay byte, its latest (a desync's report)
     this.alarmAt = null;
     this.closed = false;
     this.list = [];
@@ -320,6 +339,7 @@ export class Lasting {
       }
     } else if (r.state === STARTING) ds.push(r.startBy);
     else if (r.state === RUNNING || r.state === ENDING) {
+      if (this.desync) ds.push(this.desync.at + DESYNC_WAIT_MS);   // (the report waits no longer for a silent machine)
       if (r.state === ENDING) ds.push(r.endBy);
       else ds.push(this.lastInput() + S.stall);
       // the silence check: the latest last input of the members ahead of the lowest, plus GONE_S.
@@ -756,6 +776,9 @@ export class Lasting {
     const mask = r.roster.reduce((x, e) => x | (1 << e.slot), 0);
     this.hashes.clear();
     this.hashHigh = -1;
+    this.desync = null;
+    this.hostDelay = r.delay;
+    r.matches = (r.matches ?? 0) + 1;          // (a desync report's match number)
     r.lastInput = r.seenFloor = r.startedAt = now;
     for (const e of r.roster) {
       const m = this.byOrder(e.order);
@@ -882,6 +905,7 @@ export class Lasting {
     const paced = this.room.roster.filter((x) => !x.gone && this.byOrder(x.order)?.d.pace);
     if (e.slot === 0) {                          // the host's delay byte (the game's module reads it), for each paced
       const d = this.module.delayOf(raw);        // member, from the frame before the one it deals
+      if (d != null) this.hostDelay = d;
       for (const x of paced) {
         const p = this.byOrder(x.order).d.pace;
         if (!p.ds) p.db = Math.max(frame, p.n);
@@ -915,17 +939,48 @@ export class Lasting {
       this.hashHigh = frame;
       for (const f of this.hashes.keys()) if (f < frame - HISTORY) this.hashes.delete(f);
     }
-    if (new Set(Object.values(hs)).size > 1) {
-      for (const x of this.room.roster) {
-        const xm = this.byOrder(x.order);
-        if (!x.gone && xm && xm.d.inMatch) send(xm.ws, { op: 'desync', frame });
-      }
-      this.h.tallyLater(['net-problem', 'desync']);
-      this.backToLobby(now, 'DESYNC - MATCH VOID', 'desync');
-    }
+    if (!this.desync && new Set(Object.values(hs)).size > 1) this.desync = { frame, at: now };
+    if (this.desync) this.desyncCheck(now);
+  }
+
+  /** a desync: once every machine still playing has sent its hash of the frame (or after DESYNC_WAIT_MS, or
+   * force: an END), the report (desyncReport: the day's tallies and a net_desyncs row), then the match is void */
+  desyncCheck(now, force = false) {
+    const { frame, at } = this.desync;
+    const hs = this.hashes.get(frame) ?? {};
+    const live = this.room.roster.filter((x) => !x.gone && this.byOrder(x.order)?.d.inMatch);
+    if (!force && now - at < DESYNC_WAIT_MS && !live.every((x) => x.slot in hs)) return;
+    this.desyncReport(frame, now);
+    for (const x of live) send(this.byOrder(x.order).ws, { op: 'desync', frame });
+    this.h.tallyLater(['net-problem', 'desync']);
+    this.backToLobby(now, 'DESYNC - MATCH VOID', 'desync');
+  }
+
+  /** what names the machine and the frame: per slot its platform, User-Agent family, paced, run-ahead or
+   * lockstep, and its hashes of the frame and of the last hashed frame before it; the odd slot (desyncOdd).
+   * Tallied (net-desync: the odd platform, or "none", and the frame's bucket; net-desync-mix: the platforms,
+   * sorted) and kept as a row of net_desyncs (the last DESYNC_ROWS): writes only on a desync */
+  desyncReport(frame, now) {
+    const r = this.room, hs = this.hashes.get(frame) ?? {};
+    const prev = Math.max(-1, ...[...this.hashes.keys()].filter((f) => f < frame));
+    const ph = prev >= 0 ? this.hashes.get(prev) ?? {} : {};
+    const slots = r.roster.map((e) => {
+      const d = this.byOrder(e.order)?.d;
+      const platform = d?.platform ?? 'gone', mode = d?.pace ? 'paced' : RUNAHEAD.has(platform) ? 'run-ahead' : 'lockstep';
+      return { slot: e.slot, platform, ua: d?.ua ?? '-', mode, gone: !!e.gone, hash: hs[e.slot] ?? null,
+               prev: ph[e.slot] ?? null };
+    });
+    const odd = desyncOdd(hs), oddPlatform = slots.find((x) => x.slot === odd)?.platform ?? 'none';
+    const mix = slots.map((x) => x.platform).sort().join(' ');
+    const report = { code: r.code, match: r.matches ?? 0, frame, prevFrame: prev >= 0 ? prev : null, delay: this.hostDelay ?? r.delay,
+                     lobbyDelay: r.delay, odd, slots };
+    console.log('desync', JSON.stringify(report));
+    this.h.tallyLater(['net-desync', `${oddPlatform} ${frameBucket(frame)}`], ['net-desync-mix', mix]);
+    this.h.desyncLater?.(report, now, DESYNC_ROWS);
   }
 
   onEnd(m, b, now) {
+    if (this.desync) return this.desyncCheck(now, true);   // (a desync waits for the hashes: it ends the match)
     const r = this.room;
     if (r.state === ENDING && now >= r.endBy) return this.step(now);    // the wait is over: a late END does not count
     const e = this.playing(m);
@@ -1019,6 +1074,7 @@ export class Lasting {
   }
 
   backToLobby(now, note, how) {
+    this.desync = null;
     const r = this.room;
     for (const e of r.roster) {
       const m = this.byOrder(e.order);
@@ -1074,6 +1130,7 @@ export class Lasting {
       if (this.closed) return;
       this.sendStart(now);
     }
+    if ((r.state === RUNNING || r.state === ENDING) && this.desync) this.desyncCheck(now);
     if (r.state === RUNNING || r.state === ENDING) {
       if (!r.roster.some((e) => e.seated && !e.gone)) this.backToLobby(now, 'NOBODY LEFT - MATCH VOID', 'nobody left');
       else if (r.state === ENDING && r.roster.every((e) => e.gone || e.ended)) this.finish(now);

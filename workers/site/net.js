@@ -93,6 +93,14 @@ export function platformOf(request, url) {
  * ("MZPico/v0.7.0 netq/1"). Its firmware stores what arrives as it arrives, so its input
  * lines are not paced (net-rooms.js PACED). Anything else, a bare "MZPico" included
  * (firmware up to v0.6.0, 10 lines), is paced. */
+/** A User-Agent in short, for a desync's report: its first product's name and a netq/<n> token
+ * ("MZPico netq/1", "MZPico", "BomberNet", "Mozilla"), "-" for none (relay.py ua_family) */
+export function uaFamily(request) {
+  const t = (request.headers.get('User-Agent') ?? '').split(/\s+/).filter(Boolean);
+  if (!t.length) return '-';
+  return [t[0].split('/')[0].slice(0, 16), ...t.filter((x) => /^netq\/[0-9]{1,3}$/.test(x)).slice(0, 1)].join(' ');
+}
+
 export function keepsUpOf(request) {
   const ua = request.headers.get('User-Agent') ?? '';
   return /^MZPico/.test(ua) && ua.split(/\s+/).some((t) => { const m = /^netq\/([0-9]{1,3})$/.exec(t); return !!m && Number(m[1]) >= 1; });
@@ -242,6 +250,17 @@ export class NetRoom {
   /** a count that need not hold anything up */
   tallyLater(...rows) { this.tally(...rows).catch(() => {}); }
 
+  /** a desync's report (net-rooms.js desyncReport) as a row of net_desyncs, the last `keep` kept */
+  desyncLater(report, now, keep) {
+    if (!this.env.STATS) return;
+    const db = this.env.STATS;
+    db.batch([
+      db.prepare('INSERT INTO net_desyncs (at, game, code, match, frame, delay, odd, slots) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(now, this.room?.game ?? 0, report.code, report.match, report.frame, report.delay, report.odd, JSON.stringify(report)),
+      db.prepare('DELETE FROM net_desyncs WHERE id <= (SELECT id FROM net_desyncs ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(keep),
+    ]).catch((err) => console.error('net desync row:', String(err)));
+  }
+
   async save() {
     await this.ctx.storage.put('room', this.room);
     await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
@@ -329,7 +348,7 @@ export class NetRoom {
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
-    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, perm, lim, addr, platform: platformOf(request, url), netq: keepsUpOf(request) });
+    server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, perm, lim, addr, platform: platformOf(request, url), netq: keepsUpOf(request), ua: uaFamily(request) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
