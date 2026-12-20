@@ -51,6 +51,7 @@
 //   net-games, net-seconds, net-seat-seconds   per game id
 //   net-seats 1..4, net-platform <machine>     per game started, per seat
 //   net-ends, net-problem, net-spectators      how they ended, what went wrong
+//   net-lost <why> <platform>                  per player lost: stall, closed, overflow, start, no end
 
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';

@@ -87,7 +87,7 @@ const E_PARAM = 10;
 export function relaySettings(env) {
   const s = (name, def) => { const v = Number(env?.[name]); return (Number.isFinite(v) && v > 0 ? v : def) * 1000; };
   const S = {
-    gone: s('RELAY_GONE_S', 5), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
+    gone: s('RELAY_GONE_S', 6), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
     list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120),
     permanentPenalty: s('RELAY_PERMANENT_REMOVE_PENALTY_S', 30), permanentHold: s('RELAY_PERMANENT_HOLD_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
@@ -896,7 +896,7 @@ export class Lasting {
     for (const x of paced) this.release(x);
     for (const x of paced) {
       if (!x.gone && this.byOrder(x.order)?.d.pace?.over) {
-        this.lose(x, now, 'stall');             // held reached HELD_MAX: dropped and out, as a stall
+        this.lose(x, now, 'stall', 'overflow'); // held reached HELD_MAX: dropped and out, as a stall
         if (this.closed) return;
       }
     }
@@ -958,14 +958,16 @@ export class Lasting {
   }
 
   /** a roster member is lost (its socket closed, a forfeit, the others stalled waiting for it):
-   * from F = its highest frame + 1 its slot carries the marker */
-  lose(e, now, how) {
+   * from F = its highest frame + 1 its slot carries the marker. why: the reason tallied (net-problem
+   * "player lost: <why>", net-lost "<why> <platform>"), how when not given */
+  lose(e, now, how, why = how) {
     e.gone = true;
     e.highest = this.hi(e);
     e.F = e.highest + 1;
     this.markers.set(e.order, e.F);
     this.room.seenFloor = now;
     const m = this.byOrder(e.order);
+    const platform = m?.d.platform ?? 'other';  // (before a stall's remove)
     if (m && how === 'forfeit') {
       m.d.inMatch = false;
       m.d.lastSeen = now;                        // back in the lobby: its silence counts from here
@@ -980,7 +982,7 @@ export class Lasting {
       this.remove(m, now);
       if (this.closed) return;
     }
-    if (how !== 'forfeit') this.h.tallyLater(['net-problem', 'player lost']);
+    if (how !== 'forfeit') this.h.tallyLater(['net-problem', `player lost: ${why}`], ['net-lost', `${why} ${platform}`]);
     this.advanceMarkers();
   }
 
@@ -1068,7 +1070,7 @@ export class Lasting {
     if (r.state === STARTING) {
       const pending = r.roster.filter((e) => !e.gone && !this.byOrder(e.order)?.d.setupSent);
       if (pending.length && now < r.startBy) return;
-      for (const e of pending) this.lose(e, now, 'stall');   // its window stayed full: lost before frame 0
+      for (const e of pending) this.lose(e, now, 'stall', 'start');   // its window stayed full: lost before frame 0
       if (this.closed) return;
       this.sendStart(now);
     }
@@ -1076,7 +1078,7 @@ export class Lasting {
       if (!r.roster.some((e) => e.seated && !e.gone)) this.backToLobby(now, 'NOBODY LEFT - MATCH VOID', 'nobody left');
       else if (r.state === ENDING && r.roster.every((e) => e.gone || e.ended)) this.finish(now);
       else if (r.state === ENDING && now >= r.endBy) {
-        for (const e of r.roster.filter((x) => !x.gone && !x.ended)) this.lose(e, now, 'stall');
+        for (const e of r.roster.filter((x) => !x.gone && !x.ended)) this.lose(e, now, 'stall', 'no end');
         if (!this.closed) this.finish(now);
       } else if (r.state === RUNNING && now - this.lastInput() >= this.S.stall) {
         this.backToLobby(now, 'NO INPUT - MATCH VOID', 'timed out');
