@@ -19,8 +19,10 @@
 //  - storage key 'room', written only when the room's state changes (a key that
 //    changes the mode, a countdown, a start, a gone decision, an END, back to
 //    the lobby); the idle time is written at most once a minute;
-//  - the next marker frame, the hashes and the round-trip timing stay in memory.
-//    After a reload the markers start again from F; duplicates are harmless.
+//  - the next marker frame, the hashes, the round-trip timing and a match's
+//    replay record (desyncReplay) stay in memory. After a reload the markers
+//    start again from F; duplicates are harmless. The replay record is gone:
+//    a desync's report then says replay null.
 //
 // One alarm, always the earliest deadline (the silence check in a match, the
 // countdown's seconds, the start's 2 s, ENDING, 60 s without input, the idle
@@ -171,7 +173,7 @@ export class Lasting {
     this.hashHigh = -1;
     this.desync = null;                     // a desync seen: { frame, at }; the others' hashes awaited (desyncCheck)
     this.hostDelay = null;                  // the host's delay byte, its latest (a desync's report)
-    this.replay = null;                     // the match's replay record since its start (desyncReplay); null: none
+    this.replay = null;                     // the match's replay record since its deal (desyncReplay); null: none
     this.alarmAt = null;
     this.closed = false;
     this.list = [];
@@ -770,6 +772,8 @@ export class Lasting {
       Object.assign(m.d, { inMatch: true, setupSent: false, highest: -1, lastInputAt: 0, nonzero: false, sentAt: {} });
       this.queue(m, this.module.setup(this), 'setup');
     }
+    // the replay record starts with the deal: a member lost before frame 0 (its window full) is in it
+    this.replay = { seed: null, setup: toHex(this.module.setup(this)), inputs: [], gone: [] };
     r.state = STARTING;
     r.startBy = now + FLAGS_WAIT_MS;
   }
@@ -784,7 +788,7 @@ export class Lasting {
     this.hashHigh = -1;
     this.desync = null;
     this.hostDelay = r.delay;
-    this.replay = { seed, setup: toHex(this.module.setup(this)), inputs: [], gone: [] };
+    if (this.replay) this.replay.seed = seed;
     r.matches = (r.matches ?? 0) + 1;          // (a desync report's match number)
     r.lastInput = r.seenFloor = r.startedAt = now;
     for (const e of r.roster) {
