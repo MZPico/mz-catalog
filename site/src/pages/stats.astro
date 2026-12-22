@@ -215,6 +215,8 @@ import '../styles/global.css';
             <section class="panel"><h2>Online: players in a game</h2>${rank(byKey('net-seats').sort((a, b) => a[0] - b[0]), { label: (k) => `${esc(k)} ${k === '1' ? 'player' : 'players'}` })}</section>
             <section class="panel"><h2>Online: how games ended</h2>${rank(byKey('net-ends'))}</section>
             <section class="panel"><h2>Online: problems</h2>${rank(byKey('net-problem'))}</section>
+            <section class="panel wide"><h2>Cloudflare free plan: the busiest day against each daily limit</h2><div id="usage"><p class="meta">loading…</p></div>
+              <p class="meta">The account's usage (production, staging and the card's shim together), copied each night for the day before. The limits are per day (reset at 00:00 UTC); a Durable Object's WebSocket messages count 20 to 1. Past a limit, that part of Cloudflare refuses until midnight UTC: Workers and Durable Object requests stop the site and the relay, D1's the counters and room lists.</p></section>
             <section class="panel wide"><h2>Online: matches in the last 24 hours</h2><div id="matches"><p class="meta">loading…</p></div>
               <p class="meta">One row per match the relay ran (lasting rooms), newest first: the room, the machines and names in seat order, how it ended, the delay it started at → ended at. Kept for the last 2000 matches.</p></section>
             <section class="panel"><h2>Plays per ${unit}</h2><div id="c-plays"></div></section>
@@ -255,6 +257,7 @@ import '../styles/global.css';
               <p class="meta">All time: ${fmt(data.totals.plays ?? 0)} plays of ${fmt(data.totals.titles_played ?? 0)} titles, ${fmt(data.totals.votes ?? 0)} ratings.</p></section>
           </div>`;
         loadMatches();
+        loadUsage();
         document.getElementById('c-visitors').append(barChart(cur, [{ name: 'visitors', values: perDay('visitors'), color: 'var(--s1)' }]));
         document.getElementById('c-net').append(barChart(cur, [{ name: 'games', values: perDay('net-games'), color: 'var(--s5)' }]));
         document.getElementById('c-plays').append(barChart(cur, [{ name: 'plays', values: perDay('plays'), color: 'var(--s3)' }], { height: 170, width: 360 }));
@@ -263,6 +266,29 @@ import '../styles/global.css';
         const own = perDay('card-dl'), cf = perDay('card', (k) => k === 'download');
         document.getElementById('c-card').append(barChart(cur, [{ name: 'downloads', values: own.map((v, i) => v || cf[i]), color: 'var(--s6)' }], { height: 170, width: 360 }));
         if (!hourly) document.getElementById('c-bots').append(barChart(cur, BOT_CLASSES.map(([cls, name, color]) => ({ name, color, values: perDay('bot', (k) => k.split('|')[0] === cls) }))));
+      }
+
+      const LIMITS = { 'workers-requests': ['Workers requests', 100000], 'do-requests': ['Durable Object requests', 100000],
+        'do-gb-s': ['Durable Object duration, GB-s', 13000], 'do-rows-written': ['Durable Object rows written', 100000],
+        'do-rows-read': ['Durable Object rows read', 5000000], 'd1-rows-written': ['D1 rows written', 100000], 'd1-rows-read': ['D1 rows read', 5000000] };
+      async function loadUsage() {
+        const el = document.getElementById('usage');
+        let data;
+        try { data = await (await fetch('/api/metrics?days=30&metric=usage', { headers: { 'X-Stats-Key': key } })).json(); } catch { data = { rows: [] }; }
+        const rows = (data.rows ?? []).filter(([, m]) => m === 'usage');
+        if (!rows.length) { el.innerHTML = '<p class="empty">not collected yet (the nightly copy needs the analytics token with Account Analytics: Read)</p>'; return; }
+        const last = (n) => { const d = new Date(Date.now() - n * 86400000).toISOString().slice(0, 10); return rows.filter(([day]) => day >= d); };
+        const peak = (rs, k) => rs.filter(([, , kk]) => kk === k).reduce((b, r) => (!b || r[3] > b[3] ? r : b), null);
+        const cell = (p, lim) => {
+          if (!p) return '<td class="n">—</td><td class="bar"></td>';
+          const share = p[3] / lim, col = share >= 0.8 ? 'var(--s2)' : share >= 0.5 ? 'var(--s4)' : 'var(--s3)';
+          return `<td class="n" title="${esc(p[0])}: ${fmt(p[3])} of ${fmt(lim)}"><b>${Math.round(share * 1000) / 10} %</b> <span class="cls">${esc(p[0].slice(5))}</span></td>`
+            + `<td class="bar"><div class="fill" style="width:${Math.min(100, share * 100)}%;background:${col}"></div></td>`;
+        };
+        const err = rows.some(([, , k]) => k === 'error');
+        el.innerHTML = `<table class="rank"><tr><td></td><td class="n cls">last 7 days</td><td></td><td class="n cls">last 30 days</td><td></td></tr>`
+          + Object.entries(LIMITS).map(([k, [name, lim]]) => `<tr><td>${esc(name)} <span class="cls">of ${fmt(lim)} a day</span></td>${cell(peak(last(7), k), lim)}${cell(peak(last(30), k), lim)}</tr>`).join('')
+          + `</table>${err ? '<p class="meta">A night failed to copy the usage: the analytics token needs Account &gt; Account Analytics &gt; Read.</p>' : ''}`;
       }
 
       const MODES = { 0: 'co-op', 1: 'deathmatch' };

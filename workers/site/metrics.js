@@ -174,8 +174,12 @@ export async function collectNow(env, request, url) {
   } catch (err) {
     return new Response(JSON.stringify({ error: String(err) }), { status: 502, headers: JSON_HEADERS });
   }
+  let usage = null;
+  if (env.ACCOUNT_ID) {
+    try { usage = await collectUsage(env, day); } catch (err) { usage = { error: String(err) }; }
+  }
   const { results } = await env.STATS.prepare('SELECT metric, COUNT(*) AS keys, SUM(value) AS total FROM metrics_daily WHERE day = ? GROUP BY metric').bind(day).all();
-  return new Response(JSON.stringify({ collected: day, metrics: results }), { headers: JSON_HEADERS });
+  return new Response(JSON.stringify({ collected: day, metrics: results, usage }), { headers: JSON_HEADERS });
 }
 
 /** GET /api/metrics — the dashboard's data. The key is a Worker secret; the page keeps it in the URL fragment. */
@@ -185,10 +189,13 @@ export async function metricsApi(env, request, url) {
   const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 30, 1), 400);
   const hourOf = (ms) => new Date(ms).toISOString().slice(0, 13);
   const from = hours ? hourOf(Date.now() - (hours - 1) * 3600000) : dayBefore(today(), days - 1);
+  const only = url.searchParams.get('metric');   // one metric only (the usage panel: 'usage')
   const [rows, totals] = await env.STATS.batch([
     hours
       ? env.STATS.prepare('SELECT hour AS day, metric, key, value FROM metrics_hourly WHERE hour >= ? ORDER BY hour').bind(from)
-      : env.STATS.prepare('SELECT day, metric, key, value FROM metrics_daily WHERE day >= ? ORDER BY day').bind(from),
+      : only
+        ? env.STATS.prepare('SELECT day, metric, key, value FROM metrics_daily WHERE day >= ? AND metric = ? ORDER BY day').bind(from, only)
+        : env.STATS.prepare('SELECT day, metric, key, value FROM metrics_daily WHERE day >= ? ORDER BY day').bind(from),
     env.STATS.prepare(`SELECT (SELECT COALESCE(SUM(n), 0) FROM plays) AS plays,
                               (SELECT COUNT(*) FROM votes) AS votes,
                               (SELECT COUNT(*) FROM plays WHERE n > 0) AS titles_played`),
@@ -351,6 +358,67 @@ async function collectCloudflare(env, day) {
   for (let i = 0; i < writes.length; i += 50) await env.STATS.batch(writes.slice(i, i + 50));
 }
 
+// ---- The free plan's daily limits: the account's usage, a day at a time ----------
+// Workers Free (no paid plan): the limits are per day (reset 00:00 UTC) and the account's, shared by every
+// Worker and database (production, staging, the api.mzpico.com shim). Cloudflare's docs, read 2026-12-23:
+// Workers 100,000 requests a day; Durable Objects 100,000 requests (incoming WebSocket messages count 20 to 1,
+// outgoing are free), 13,000 GB-s of duration, 5 million SQLite rows read and 100,000 written; D1 5 million
+// rows read and 100,000 written (an index on a written column is one row more).
+export const FREE_LIMITS = {
+  'workers-requests': 100000, 'do-requests': 100000, 'do-gb-s': 13000, 'do-rows-read': 5000000, 'do-rows-written': 100000,
+  'd1-rows-read': 5000000, 'd1-rows-written': 100000,
+};
+export const USAGE_NAMES = {
+  'workers-requests': 'Workers requests', 'do-requests': 'Durable Object requests', 'do-gb-s': 'Durable Object duration (GB-s)',
+  'do-rows-read': 'Durable Object rows read', 'do-rows-written': 'Durable Object rows written',
+  'd1-rows-read': 'D1 rows read', 'd1-rows-written': 'D1 rows written',
+};
+
+/** One UTC day of the account's usage into metrics_daily, metric 'usage': the totals (keys of FREE_LIMITS) and
+ * per Worker script or database ('workers-requests|<script>', 'do-requests|<script>', 'd1-rows-written|<id>', ...).
+ * A Durable Object's requests as billed: its WebSocket messages (invocations of type hibernation) 20 to 1, the
+ * rest (fetches, alarms) 1 to 1; also the messages themselves ('do-ws-messages'). Needs CF_ANALYTICS_TOKEN with
+ * Account > Account Analytics > Read and the var ACCOUNT_ID. Idempotent (values are set). */
+export async function collectUsage(env, day) {
+  const f = `filter:{date:"${day}"}`;
+  const a = await accountGraphql(env, `{ viewer { accounts(filter:{accountTag:"${env.ACCOUNT_ID}"}) {
+    w: workersInvocationsAdaptive(limit:100, ${f}) { sum { requests } dimensions { scriptName } }
+    doi: durableObjectsInvocationsAdaptiveGroups(limit:100, ${f}) { sum { requests } dimensions { scriptName type } }
+    dop: durableObjectsPeriodicGroups(limit:1, ${f}) { sum { duration rowsRead rowsWritten } }
+    d1: d1AnalyticsAdaptiveGroups(limit:100, ${f}) { sum { rowsRead rowsWritten } dimensions { databaseId } }
+  } } }`);
+  const out = new Map(), add = (k, v) => out.set(k, (out.get(k) ?? 0) + v);
+  for (const { sum, dimensions: { scriptName } } of a.w ?? []) { add('workers-requests', sum.requests); add(`workers-requests|${scriptName}`, sum.requests); }
+  for (const { sum, dimensions: { scriptName, type } } of a.doi ?? []) {
+    const billed = type === 'hibernation' ? sum.requests / 20 : sum.requests;
+    if (type === 'hibernation') add('do-ws-messages', sum.requests);
+    add('do-requests', billed); add(`do-requests|${scriptName}`, billed);
+  }
+  const p = a.dop?.[0]?.sum;
+  if (p) { add('do-gb-s', p.duration ?? 0); add('do-rows-read', p.rowsRead ?? 0); add('do-rows-written', p.rowsWritten ?? 0); }
+  for (const { sum, dimensions: { databaseId } } of a.d1 ?? []) {
+    add('d1-rows-read', sum.rowsRead); add('d1-rows-written', sum.rowsWritten);
+    add(`d1-rows-read|${databaseId}`, sum.rowsRead); add(`d1-rows-written|${databaseId}`, sum.rowsWritten);
+  }
+  for (const k of Object.keys(FREE_LIMITS)) if (!out.has(k)) out.set(k, 0);
+  const writes = [...out].map(([k, v]) => put(env, day, 'usage', k, Math.round(v)));
+  writes.push(env.STATS.prepare("DELETE FROM metrics_daily WHERE day = ? AND metric = 'usage' AND key = 'error'").bind(day));
+  for (let i = 0; i < writes.length; i += 50) await env.STATS.batch(writes.slice(i, i + 50));
+  return Object.fromEntries(out);
+}
+
+/** each limit's highest day in [from, to]: { key: { day, value, share } } */
+export async function usagePeaks(env, from, to) {
+  const { results } = await env.STATS.prepare("SELECT day, key, value FROM metrics_daily WHERE metric = 'usage' AND day >= ? AND day <= ?")
+    .bind(from, to).all();
+  const peaks = {};
+  for (const { day, key, value } of results ?? []) {
+    if (!(key in FREE_LIMITS)) continue;
+    if (!peaks[key] || value > peaks[key].value) peaks[key] = { day, value, share: value / FREE_LIMITS[key] };
+  }
+  return { peaks, error: (results ?? []).some((r) => r.key === 'error') };
+}
+
 /** One play as it happens, so today and the last 24 hours show it; the nightly copy below sets the same totals. */
 export const countPlay = (env, slug) => env.STATS.batch([bump(env, today(), 'play', slug), bump(env, today(), 'plays', '')]);
 
@@ -374,6 +442,12 @@ export async function daily(env) {
   await collectOwn(env, yesterday);
   if (env.CF_ANALYTICS_TOKEN && env.ZONE_ID) {
     try { await collectCloudflare(env, yesterday); } catch (err) { console.error('cloudflare analytics:', String(err)); }
+  }
+  if (env.CF_ANALYTICS_TOKEN && env.ACCOUNT_ID) {
+    try { await collectUsage(env, yesterday); } catch (err) {
+      console.error('cloudflare usage:', String(err));   // (the token without Account Analytics: the dashboard says so)
+      await put(env, yesterday, 'usage', 'error', 1).run().catch(() => {});
+    }
   }
   await env.STATS.batch([
     env.STATS.prepare('DELETE FROM visit_log WHERE day < ?').bind(today()),
@@ -405,11 +479,20 @@ export async function weekly(env) {
     return `${label.padEnd(26)} ${String(a).padStart(7)}${delta(a, b)}`;
   };
   const list = (rows) => rows.length ? rows.map(([k, v]) => `  ${String(v).padStart(6)}  ${k}`).join('\n') : '  —';
+  // the free plan: each limit's highest day of the week, a warning past half of it (the limits are per day)
+  const { peaks, error: usageError } = await usagePeaks(env, from, to);
+  const pct = (x) => `${Math.round(x * 100)} %`;
+  const warn = Object.entries(peaks).filter(([, p]) => p.share >= 0.5).sort((a, b) => b[1].share - a[1].share)
+    .map(([k, p]) => `WARNING: ${USAGE_NAMES[k]} reached ${pct(p.share)} of the free plan's daily limit on ${p.day} (${p.value.toLocaleString('en-US')} of ${FREE_LIMITS[k].toLocaleString('en-US')}).`);
+  const usageLines = Object.keys(peaks).length
+    ? Object.keys(FREE_LIMITS).filter((k) => peaks[k]).map((k) => `  ${pct(peaks[k].share).padStart(6)}  ${USAGE_NAMES[k]} (${peaks[k].day}: ${peaks[k].value.toLocaleString('en-US')} of ${FREE_LIMITS[k].toLocaleString('en-US')})`).join('\n')
+    : `  not collected${usageError ? ' (the analytics token needs Account > Account Analytics > Read)' : ''}`;
   const aiVisits = now.results.filter((r) => r.metric === 'source' && r.key.startsWith('ai:')).reduce((s, r) => s + r.v, 0);
   const site = env.SITE_URL ?? 'https://mzpico.com';
   const text = [
     `mzpico.com, ${from} – ${to}`,
     '',
+    ...(warn.length ? [...warn, ''] : []),
     line('Visitors', 'visitors'),
     line('Page views (people)', 'page', null),
     line('Plays', 'plays'),
@@ -428,6 +511,7 @@ export async function weekly(env) {
     ...(now.top('card-miss', 5).length ? ['', 'Cards asked for, not in the catalog:', list(now.top('card-miss', 5))] : []),
     ...(now.top('net-platform', 6).length ? ['', 'Online games, seats by platform:', list(now.top('net-platform', 6))] : []),
     ...(now.top('net-problem', 5).length ? ['', 'Online games, problems:', list(now.top('net-problem', 5))] : []),
+    '', "Cloudflare free plan, each daily limit's highest day (the account's):", usageLines,
     '', 'AI crawlers (pages fetched):', list(now.top('bot', 8, (k) => k.startsWith('ai-'))),
     '', 'Countries:', list(now.top('country', 6)),
     '', 'Features used:', list(now.top('event', 10)),
@@ -438,7 +522,7 @@ export async function weekly(env) {
   const raw = [
     `From: MZPico stats <${sender}>`,
     `To: ${env.REPORT_TO}`,
-    `Subject: =?utf-8?B?${btoa(unescape(encodeURIComponent(`mzpico.com weekly: ${now.get('visitors')} visitors, ${now.get('plays')} plays`)))}?=`,
+    `Subject: =?utf-8?B?${btoa(unescape(encodeURIComponent(`${warn.length ? 'WARNING free plan limits - ' : ''}mzpico.com weekly: ${now.get('visitors')} visitors, ${now.get('plays')} plays`)))}?=`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${crypto.randomUUID()}@mzpico.com>`,
     'MIME-Version: 1.0',
