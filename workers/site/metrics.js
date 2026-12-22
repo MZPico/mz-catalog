@@ -5,6 +5,7 @@
 //   POST /api/hit   {e}        one use of a feature (save, gamepad, …)
 //   GET  /api/metrics?days=N   the daily totals, for /stats/ (X-Stats-Key header)
 //   GET  /api/metrics?hours=N  the same by the hour (metrics_hourly, kept three days)
+//   GET  /api/net/matches?days=N   the relay's match records (net_matches), newest first (X-Stats-Key)
 //   POST /api/metrics/report   send the weekly mail now (X-Stats-Key header)
 //   POST /api/metrics/collect?day=YYYY-MM-DD   copy one past day of Cloudflare
 //                              analytics now (backfill; Cloudflare keeps 8 days)
@@ -197,6 +198,26 @@ export async function metricsApi(env, request, url) {
     rows: (rows.results ?? []).map((r) => [r.day, r.metric, r.key, r.value]),
     totals: totals.results?.[0] ?? {},
   }), { headers: JSON_HEADERS });
+}
+
+/** GET /api/net/matches?days=N — the relay's match records (net_matches) of the last N days (1..30, default 1:
+ * today and yesterday's last hours), newest first, at most 500 (X-Stats-Key header) */
+export async function matchesApi(env, request, url) {
+  if (!authorised(env, request)) return refused();
+  const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 1, 1), 30);
+  const since = Date.now() - days * 86400000;
+  try {
+    const { results } = await env.STATS.prepare(`SELECT id, at, game, code, match, started, seconds, frames, mode, result, delay,
+        settled, players, machines, names, winner, detail FROM net_matches WHERE at >= ? ORDER BY id DESC LIMIT 500`).bind(since).all();
+    const matches = (results ?? []).map((r) => {
+      let detail = null;
+      try { detail = JSON.parse(r.detail); } catch { /* */ }
+      return { ...r, detail };
+    });
+    return new Response(JSON.stringify({ since, generated: new Date().toISOString(), matches }), { headers: JSON_HEADERS });
+  } catch (err) {
+    return new Response(JSON.stringify({ error: String(err), matches: [] }), { status: 500, headers: JSON_HEADERS });
+  }
 }
 
 function timingSafeEqual(a, b) {

@@ -51,7 +51,11 @@
 //   net-games, net-seconds, net-seat-seconds   per game id
 //   net-seats 1..4, net-platform <machine>     per game started, per seat
 //   net-ends, net-problem, net-spectators      how they ended, what went wrong
-//   net-lost <why> <platform>                  per player lost: stall, closed, overflow, start, no end
+//   net-lost <why> <platform>                  per player lost: stall, overflow, start, no end, slow, and its
+//                                              socket closing: closed <code> (1000 on purpose, 1006 the link
+//                                              dropped without a Close, ...), link lost (a socket error)
+// and a row per match in net_matches (net-rooms.js matchReport: the room code, the machines and the names the
+// players chose, how it ended; no addresses), the last 2000
 
 import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
@@ -275,6 +279,22 @@ export class NetRoom {
         db.prepare('DELETE FROM net_stalls WHERE id <= (SELECT id FROM net_stalls ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(keep),
       ]).catch((err) => console.error('net stall row:', String(err)));
     } catch (err) { console.error('net stall row:', String(err)); }
+  }
+
+  /** a match's record (net-rooms.js matchReport) as a row of net_matches, the last `keep` kept */
+  matchLater(report, now, keep) {
+    if (!this.env.STATS) return;
+    const db = this.env.STATS;
+    try {                                       // (a throw here must not keep the room from its lobby)
+      db.batch([
+        db.prepare(`INSERT INTO net_matches (at, game, code, match, started, seconds, frames, mode, result, delay, settled, players,
+                      machines, names, winner, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(now, this.room?.game ?? 0, report.code, report.match, report.started, report.seconds, report.frames, report.mode,
+                report.result, report.delay, report.settled, report.players, report.members.map((x) => x.platform).join(' '),
+                report.members.map((x) => x.name).join(','), report.winner, JSON.stringify(report)),
+        db.prepare('DELETE FROM net_matches WHERE id <= (SELECT id FROM net_matches ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(keep),
+      ]).catch((err) => console.error('net match row:', String(err)));
+    } catch (err) { console.error('net match row:', String(err)); }
   }
 
   async save() {
@@ -626,16 +646,17 @@ export class NetRoom {
       else ws.close();
     } catch { /* already closed */ }
     if (this.orphan && this.env.RELAY_TEST_EVICT === '1') { this.orphan = false; return; }   // (test-orphan)
-    await this.gone(ws, [1000, 1001, 1005].includes(code));
+    await this.gone(ws, [1000, 1001, 1005].includes(code), { code, reason });
   }
-  async webSocketError(ws) { await this.gone(ws, false); }
+  async webSocketError(ws) { await this.gone(ws, false, { code: null, reason: 'error' }); }
 
-  async gone(ws, clean) {
+  /** a socket closed; close: its close code and reason (code null: an error) */
+  async gone(ws, clean, close) {
     const a = ws.deserializeAttachment();
     await this.load();
     if (this.viewers) return this.viewers.close(ws);   // (the list room's object stays, with its one row)
     if (this.lasting) {
-      this.lasting.close(ws, Date.now());
+      this.lasting.close(ws, Date.now(), close);
       if (this.room && this.sockets().every((s) => s === ws || this.lasting?.dead.has(s))) await this.destroy();
       return;
     }

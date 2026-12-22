@@ -6,6 +6,7 @@
 //   POST /api/rate  {slug, value, voter}
 //   POST /api/play  {slug}
 //   POST /api/hit, GET /api/metrics      the monitor, see metrics.js
+//   GET  /api/net/matches                the relay's match records, see metrics.js
 //
 // There are no accounts and no cookies. A visitor who rates is a random id kept
 // in their own localStorage (made on the first vote, sent in a header rather
@@ -17,7 +18,7 @@
 // must come from our own pages, every address has an hourly budget, a title
 // takes at most VOTES_PER_IP votes from one network, and play counts are keyed
 // on the network alone.
-import { hit, metricsApi, reportNow, collectNow, countPlay, daily, weekly, isBot } from './metrics.js';
+import { hit, metricsApi, matchesApi, reportNow, collectNow, countPlay, daily, weekly, isBot } from './metrics.js';
 import { netUpgrade } from './net.js';
 import { netRooms } from './net-registry.js';
 
@@ -247,6 +248,7 @@ export default {
         });
       }
       if (request.method === 'GET' && url.pathname === '/api/metrics') return metricsApi(env, request, url);
+      if (request.method === 'GET' && url.pathname === '/api/net/matches') return matchesApi(env, request, url);
       if (request.method === 'POST' && url.pathname === '/api/metrics/report') return reportNow(env, request);
       if (request.method === 'POST' && url.pathname === '/api/metrics/collect') return collectNow(env, request, url);
       return bad('not found', 404);

@@ -70,6 +70,7 @@ const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' has
                                             // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
 const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports
 const STALL_ROWS = 200;                     // net_stalls keeps the last this many reports (stallReport)
+const MATCH_ROWS = 2000;                    // net_matches keeps the last this many matches (matchReport)
 // A desync's replay record (desyncReplay): every slot's input bytes as the relay passed them on (markers
 // included) for the match's first REPLAY_FRAMES frames, with the seed, the SETUP and the gone events, so that
 // BomberNet's tools/desync_replay.py can run the match offline and say which machine's hash is the right one.
@@ -86,6 +87,10 @@ export function desyncOdd(hs) {
 
 /** a member's mode in a report (a desync's, a stall's): paced, run-ahead or lockstep; d its attachment */
 export const modeOf = (d) => (d?.pace ? 'paced' : RUNAHEAD.has(d?.platform) ? 'run-ahead' : 'lockstep');
+
+/** a lost member's reason from how its socket closed: 'closed <code>', 'link lost' (an error, no code), 'closed'
+ * (the relay's own close: unknown) */
+export const closeWhy = (c) => (c === undefined ? 'closed' : c?.code ? `closed ${c.code}` : 'link lost');
 
 /** the frame bucket of a desync's tally: 0-9, 10-99, 100+ */
 export const frameBucket = (f) => (f < 10 ? 'f0-9' : f < 100 ? 'f10-99' : 'f100+');   // the platforms paced so (on a JSON-lines connection)
@@ -430,9 +435,10 @@ export class Lasting {
     return this.closed ? 'gone' : full ? 'full' : 'joined';
   }
 
-  close(ws, now) {
+  /** a member's socket closed (close: the WebSocket close code and reason, null for an error) */
+  close(ws, now, close = undefined) {
     const m = this.member(ws);
-    if (m) this.event(now, () => this.remove(m, now));
+    if (m) this.event(now, () => this.remove(m, now, close));
     this.dead.add(ws);
   }
 
@@ -444,15 +450,18 @@ export class Lasting {
     this.cache.delete(ws);
   }
 
-  /** a member leaves (its socket closed, or the relay closed it) */
-  remove(m, now) {
+  /** a member leaves (its socket closed, or the relay closed it). close: how its socket closed, {code,
+   * reason} (code null: an error); undefined when the relay removed it */
+  remove(m, now, close = undefined) {
     if (!this.list.includes(m)) return;
     const wasHost = m === this.host();
     const was = this.host();                   // the host's cursor on m: it stays at that place (the next one), not
     const keep = !wasHost && was.d.cursor === m.d.order   // MODE: a confirm on its way would toggle the mode
       ? this.list.filter((x) => x !== was).indexOf(m) : -1;
     const e = this.entryOf(m);
-    if (e && !e.gone && !e.ended && PLAYING.has(this.room.state)) this.lose(e, now, 'closed');   // (one that sent END has finished)
+    // (one that sent END has finished). The reason says how its socket closed: 'closed 1000' (on purpose: 1000,
+    // 1001, 1005), 'closed 1006' (the link dropped without a Close), ..., 'link lost' (a socket error)
+    if (e && !e.gone && !e.ended && PLAYING.has(this.room.state)) this.lose(e, now, 'closed', closeWhy(close), close);
     this.retire(m.ws);
     this.list = this.list.filter((x) => x !== m);
     if (!this.list.length) return this.delete();
@@ -478,6 +487,10 @@ export class Lasting {
   }
 
   delete() {
+    const r = this.room;                       // the last member left during a match: its record, as nobody left
+    if (r && PLAYING.has(r.state) && r.startedAt && !this.closed) {
+      try { this.matchReport(Date.now(), 'nobody left'); } catch (err) { console.error('match report:', err?.stack ?? String(err)); }
+    }
     this.closed = true;
     this.h.destroy().catch((err) => console.error('lasting room:', String(err)));
   }
@@ -760,7 +773,8 @@ export class Lasting {
     play.forEach((m, i) => {
       if (m.d.slot !== i) { m.d.slot = i; send(m.ws, this.roomMsg(m)); }
       r.roster.push({ order: m.d.order, slot: i, seated: false, gone: false, F: 0, ended: false, end: null, forfeited: false, highest: -1,
-                      platform: m.d.platform ?? 'other' });   // (platform: a stall's report, once it has left)
+                      platform: m.d.platform ?? 'other', ua: m.d.ua ?? '-', name: m.d.name ?? '' });   // (a stall's report and the
+                                                                // match's record, once it has left)
     });
     r.table = [0xFF, 0xFF, 0xFF, 0xFF];
     let p = 0;
@@ -792,6 +806,7 @@ export class Lasting {
     this.hashes.clear();
     this.hashHigh = -1;
     this.desync = null;
+    this.endResult = null;
     this.hostDelay = r.delay;
     if (this.replay) this.replay.seed = seed;
     r.matches = (r.matches ?? 0) + 1;          // (a desync report's match number)
@@ -1032,6 +1047,44 @@ export class Lasting {
     this.h.stallLater?.(report, now, STALL_ROWS);
   }
 
+  /** A match's record at its end (backToLobby; a room emptied during a match): one row of net_matches (the last
+   * MATCH_ROWS), written once, never in the way of the game. The room, the match number, its start and length,
+   * the highest frame reached, the mode, how it ended (result: finished, forfeit (finished, someone gave up), lost
+   * (finished, someone lost: its link, a stall), results differ, desync, nobody left, timed out, frame limit),
+   * the delay it started at and the one it ended at, and per roster member in seat order its platform,
+   * User-Agent family, mode, name (the name it chose, shown in the lists already), seats, highest frame, how it
+   * left (played, ended, forfeit, lost: why, with its socket's close code and reason), and what the END said
+   * (the module's result: the stage, per seat wins and score, the winner's seat). No addresses. As relay.py's
+   * "room ABCD: MATCH ..." line */
+  matchReport(now, how, note = null) {
+    const r = this.room;
+    if (!r.roster.length) return;
+    const seatsOf = (e) => r.table.map((t, i) => (t !== 0xFF && t >> 2 === e.slot ? i : -1)).filter((i) => i >= 0);
+    const order = [...r.roster].sort((x, y) => (seatsOf(x)[0] ?? 9) - (seatsOf(y)[0] ?? 9) || x.slot - y.slot);
+    const members = order.map((e) => {
+      const d = this.byOrder(e.order)?.d;
+      const x = { slot: e.slot, seats: seatsOf(e), platform: d?.platform ?? e.platform ?? 'other', ua: d?.ua ?? e.ua ?? '-',
+                  mode: d ? modeOf(d) : RUNAHEAD.has(e.platform) ? 'run-ahead' : 'lockstep', name: d?.name ?? e.name ?? '',
+                  highest: this.hi(e), out: e.forfeited ? 'forfeit' : e.gone ? `lost: ${e.why ?? '?'}` : e.ended ? 'ended' : 'played' };
+      if (e.close) x.close = e.close;
+      return x;
+    });
+    const res = how === 'finished' ? this.endResult ?? null : null;
+    const result = how !== 'finished' ? how : r.roster.some((e) => e.forfeited) ? 'forfeit' : r.roster.some((e) => e.gone) ? 'lost' : 'finished';
+    let winner = null;
+    if (res?.winner != null) {
+      const t = r.table[res.winner], e = r.roster.find((x) => x.slot === t >> 2);
+      const name = e && (this.byOrder(e.order)?.d.name ?? e.name);
+      winner = name || `PLAYER ${res.winner + 1}`;
+    }
+    const report = { code: r.code, match: r.matches ?? 0, started: r.startedAt, seconds: Math.round((now - r.startedAt) / 1000),
+                     frames: Math.max(-1, ...r.roster.map((e) => this.hi(e))) + 1, mode: r.mode, result, note,
+                     delay: r.delay, settled: this.hostDelay ?? r.delay, build: r.build ?? null, players: r.total,
+                     winner, end: res, members };
+    console.log('match', JSON.stringify(report));
+    this.h.matchLater?.(report, now, MATCH_ROWS);
+  }
+
   /** what replays the match up to the desync offline (BomberNet tools/desync_replay.py): the seed, the SETUP
    * (hex), the slots in the match, each frame's input as one hex string, the slots in order (a slot not passed
    * on for that frame: "-" for each hex digit), for frames 0 .. min(frame, REPLAY_FRAMES - 1), the gone events
@@ -1084,11 +1137,13 @@ export class Lasting {
   /** a roster member is lost (its socket closed, a forfeit, the others stalled waiting for it):
    * from F = its highest frame + 1 its slot carries the marker. why: the reason tallied (net-problem
    * "player lost: <why>", net-lost "<why> <platform>"), how when not given */
-  lose(e, now, how, why = how) {
+  lose(e, now, how, why = how, close = undefined) {
     if (how === 'stall') {                       // (before anything changes: the report says how things stood)
       try { this.stallReport(e, now, why); } catch (err) { console.error('stall report:', err?.stack ?? String(err)); }
     }
     e.gone = true;
+    e.why = why;                                 // (the match's record)
+    if (close) e.close = { code: close.code ?? null, reason: String(close.reason ?? '').slice(0, 40) };
     e.highest = this.hi(e);
     e.F = e.highest + 1;
     this.markers.set(e.order, e.F);
@@ -1136,6 +1191,7 @@ export class Lasting {
     const same = (x, y) => x.subarray(1, 5).every((v, i) => v === y[1 + i]);
     let note, how = 'finished';
     if (ends.length && ends.every((x) => same(x, ends[0]))) {
+      this.endResult = this.module.result(this, ends[0]);   // (the match's record; before score() changes anything)
       note = this.module.score(this, ends[0]);
       if (this.module.watchesAway) {
         for (const e of r.roster) {
@@ -1164,6 +1220,7 @@ export class Lasting {
     }
     for (const m of this.list) Object.assign(m.d, { sittingOut: false, cursor: CUR_MODE, armed: false, pace: undefined });   // (the host's cursor: MODE)
     if (r.startedAt) {
+      try { this.matchReport(now, how, note); } catch (err) { console.error('match report:', err?.stack ?? String(err)); }
       const seconds = Math.round((now - r.startedAt) / 1000);
       this.h.tallyLater(['net-seconds', r.game, seconds], ['net-seat-seconds', r.game, seconds * r.total], ['net-ends', how]);
     }

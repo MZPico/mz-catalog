@@ -97,6 +97,8 @@ export class GameModule {
   modeShort(mode) { return `M${mode}`; }
   scoreText(m) { return ''; }
   score(room, end) { return 'MATCH OVER'; }
+  /** what a match's record says of its end (net_matches): null when the module reads nothing from END */
+  result(room, end) { return null; }
   playersNonzero(data) { return data.some((x) => x !== 0); }
   /** the delay the host's input says (the machines follow it), null: it says none */
   delayOf(data) { return null; }
@@ -175,22 +177,39 @@ export class BomberNet extends GameModule {
   playersNonzero(data) { return data.slice(0, 3).some((x) => x !== 0); }   // byte 3: the figures or the delay
   delayOf(data) { return data.length > 3 && data[3] >= 1 && data[3] <= 8 ? data[3] : null; }   // (the host's ADAPT_BYTE)
 
-  /** END: 83, frame lo, hi, hash lo, hi, mode, stage, 4 x (wins, score lo, score hi) */
-  score(room, end) {
-    if (end.length < 19) return 'MATCH OVER';
-    const r = room.room, mode = end[5], stage = end[6];
-    const seats = [];                          // [seat, entry, local index, wins, score]
+  /** END's seats: [seat, entry, local index, wins, score] */
+  seats(room, end) {
+    const r = room.room, seats = [];
     for (let i = 0; i < SLOTS; i++) {
       const t = r.table[i];
       const e = t !== 0xFF ? r.roster.find((x) => x.slot === t >> 2) : undefined;
       if (e) seats.push([i, e, t & 3, end[7 + 3 * i], end[8 + 3 * i] | (end[9 + 3 * i] << 8)]);
     }
+    return seats;
+  }
+
+  /** the deathmatch's winner: first the rounds, the player with 3; only when nobody has them, the sole player
+   * not gone (an opponent leaving is a win; one that left after its END is not gone); else null */
+  dmWinner(seats) {
+    const top = seats.filter((s) => s[3] >= BomberNet.DM_ROUNDS_TO_WIN);
+    const alive = seats.filter((s) => !s[1].gone);
+    return top.length === 1 ? top[0] : !top.length && alive.length === 1 ? alive[0] : null;
+  }
+
+  /** a match's end for its record: the mode, the stage, per seat its wins and score, the winner's seat (deathmatch) */
+  result(room, end) {
+    if (end.length < 19) return null;
+    const seats = this.seats(room, end), w = end[5] === 1 ? this.dmWinner(seats) : null;
+    return { mode: end[5], stage: end[6], seats: seats.map(([seat, , , wins, score]) => ({ seat, wins, score })), winner: w ? w[0] : null };
+  }
+
+  /** END: 83, frame lo, hi, hash lo, hi, mode, stage, 4 x (wins, score lo, score hi) */
+  score(room, end) {
+    if (end.length < 19) return 'MATCH OVER';
+    const mode = end[5], stage = end[6];
+    const seats = this.seats(room, end);       // [seat, entry, local index, wins, score]
     if (mode === 1) {
-      // first the rounds: the player with 3; only when nobody has them, the sole player
-      // not gone (an opponent leaving is a win; one that left after its END is not gone)
-      const top = seats.filter((s) => s[3] >= BomberNet.DM_ROUNDS_TO_WIN);
-      const alive = seats.filter((s) => !s[1].gone);
-      const winner = top.length === 1 ? top[0] : !top.length && alive.length === 1 ? alive[0] : null;
+      const winner = this.dmWinner(seats);
       if (!winner) return 'MATCH OVER';
       const [i, e, local] = winner, m = room.byOrder(e.order);
       if (m && local < m.d.scores.length) m.d.scores[local] += 1;

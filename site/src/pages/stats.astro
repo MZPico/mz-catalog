@@ -215,6 +215,8 @@ import '../styles/global.css';
             <section class="panel"><h2>Online: players in a game</h2>${rank(byKey('net-seats').sort((a, b) => a[0] - b[0]), { label: (k) => `${esc(k)} ${k === '1' ? 'player' : 'players'}` })}</section>
             <section class="panel"><h2>Online: how games ended</h2>${rank(byKey('net-ends'))}</section>
             <section class="panel"><h2>Online: problems</h2>${rank(byKey('net-problem'))}</section>
+            <section class="panel wide"><h2>Online: matches in the last 24 hours</h2><div id="matches"><p class="meta">loading…</p></div>
+              <p class="meta">One row per match the relay ran (lasting rooms), newest first: the room, the machines and names in seat order, how it ended, the delay it started at → ended at. Kept for the last 2000 matches.</p></section>
             <section class="panel"><h2>Plays per ${unit}</h2><div id="c-plays"></div></section>
             <section class="panel"><h2>MZPico cards per ${unit}</h2><div id="c-cards"></div></section>
             <section class="panel"><h2>MZPico card downloads per ${unit}</h2><div id="c-card"></div></section>
@@ -252,6 +254,7 @@ import '../styles/global.css';
               ...[[ 'scanner probes on api.mzpico.com', sum(inCur, 'card-scan') || sum(inCur, 'card', (k) => k === 'other') ]].filter(([, v]) => v)])}
               <p class="meta">All time: ${fmt(data.totals.plays ?? 0)} plays of ${fmt(data.totals.titles_played ?? 0)} titles, ${fmt(data.totals.votes ?? 0)} ratings.</p></section>
           </div>`;
+        loadMatches();
         document.getElementById('c-visitors').append(barChart(cur, [{ name: 'visitors', values: perDay('visitors'), color: 'var(--s1)' }]));
         document.getElementById('c-net').append(barChart(cur, [{ name: 'games', values: perDay('net-games'), color: 'var(--s5)' }]));
         document.getElementById('c-plays').append(barChart(cur, [{ name: 'plays', values: perDay('plays'), color: 'var(--s3)' }], { height: 170, width: 360 }));
@@ -260,6 +263,21 @@ import '../styles/global.css';
         const own = perDay('card-dl'), cf = perDay('card', (k) => k === 'download');
         document.getElementById('c-card').append(barChart(cur, [{ name: 'downloads', values: own.map((v, i) => v || cf[i]), color: 'var(--s6)' }], { height: 170, width: 360 }));
         if (!hourly) document.getElementById('c-bots').append(barChart(cur, BOT_CLASSES.map(([cls, name, color]) => ({ name, color, values: perDay('bot', (k) => k.split('|')[0] === cls) }))));
+      }
+
+      const MODES = { 0: 'co-op', 1: 'deathmatch' };
+      async function loadMatches() {
+        const el = document.getElementById('matches');
+        let data;
+        try { data = await (await fetch('/api/net/matches?days=1', { headers: { 'X-Stats-Key': key } })).json(); } catch { data = { matches: [] }; }
+        const ms = data.matches ?? [];
+        if (!ms.length) { el.innerHTML = `<p class="empty">${data.error ? esc(data.error) : 'no matches'}</p>`; return; }
+        const time = (t) => new Date(t).toISOString().slice(11, 16);
+        const who = (m) => (m.detail?.members ?? []).map((x) => `${x.name ? `<b>${esc(x.name)}</b> ` : ''}${esc(NET_PLATFORMS[x.platform] ?? x.platform)}${x.out && x.out !== 'played' && x.out !== 'ended' ? ` <span class="cls">${esc(x.out)}${x.close?.code ? ` ${esc(x.close.code)}` : ''}</span>` : ''}`).join(', ');
+        el.innerHTML = `<table class="rank">${ms.slice(0, 100).map((m) => `<tr><td class="n">${time(m.started)}</td><td>${esc(m.code)} #${esc(m.match)}</td><td>${esc(MODES[m.mode] ?? m.mode)}</td><td>${who(m)}</td>`
+          + `<td>${esc(m.result)}${m.winner ? `: ${esc(m.winner)}` : ''}${m.detail?.end?.stage != null && m.mode === 0 ? ` (stage ${esc(m.detail.end.stage)})` : ''}</td>`
+          + `<td class="n">${Math.round(m.seconds / 60)} min · ${fmt(m.frames)} fr</td><td class="n">${esc(m.delay)}→${esc(m.settled)}</td></tr>`).join('')}</table>`
+          + (ms.length > 100 ? `<p class="meta">+ ${ms.length - 100} more</p>` : '');
       }
 
       document.querySelectorAll('.ranges button').forEach((b) => b.addEventListener('click', () => {

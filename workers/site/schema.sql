@@ -148,3 +148,32 @@ CREATE TABLE IF NOT EXISTS net_stalls (
   platform TEXT    NOT NULL,    -- its platform
   slots    TEXT    NOT NULL     -- the report, JSON
 );
+
+-- A lasting room's match, one row at its end (net-rooms.js matchReport), the last 2000 kept (the insert deletes
+-- the older ones): when, the room code, the match number, its start (ms) and length, the frames reached, the mode,
+-- how it ended (`result`: finished, forfeit, lost, results differ, desync, nobody left, timed out, frame limit),
+-- the input delay it started at and the one it ended at, the seats, the machines (platform ids) and the
+-- players' names in seat order (the names they chose, shown in the room lists already; '' for none), the
+-- winner as the relay knows it (deathmatch: the name or PLAYER n), and `detail`, the record as JSON: per member
+-- its platform, User-Agent family, paced / run-ahead / lockstep, seats, highest frame, how it left (with its
+-- socket's close code and reason), and what the END said (stage, per seat wins and score). No addresses.
+-- Written once per match. (Added after 0.4.0-rc5: apply this statement by itself to an existing database.)
+CREATE TABLE IF NOT EXISTS net_matches (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  at       INTEGER NOT NULL,    -- ms, the end
+  game     INTEGER NOT NULL,
+  code     TEXT    NOT NULL,
+  match    INTEGER NOT NULL,    -- the room's match number
+  started  INTEGER NOT NULL,    -- ms
+  seconds  INTEGER NOT NULL,
+  frames   INTEGER NOT NULL,    -- the highest frame any member reached + 1
+  mode     INTEGER NOT NULL,    -- the game's mode (BomberNet: 0 co-op, 1 deathmatch)
+  result   TEXT    NOT NULL,
+  delay    INTEGER NOT NULL,    -- the input delay at the start (SETUP)
+  settled  INTEGER NOT NULL,    -- the host's delay at the end
+  players  INTEGER NOT NULL,    -- seats
+  machines TEXT    NOT NULL,    -- platform ids in seat order, space-separated
+  names    TEXT    NOT NULL,    -- the players' names in the same order, comma-separated
+  winner   TEXT,                -- the winner as the relay knows it, NULL: none (co-op, no result)
+  detail   TEXT    NOT NULL     -- the record, JSON
+);
