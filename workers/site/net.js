@@ -263,6 +263,20 @@ export class NetRoom {
     } catch (err) { console.error('net desync row:', String(err)); }
   }
 
+  /** a stall's report (net-rooms.js stallReport) as a row of net_stalls, the last `keep` kept */
+  stallLater(report, now, keep) {
+    if (!this.env.STATS) return;
+    const db = this.env.STATS;
+    try {                                       // (a throw here must not keep the member from being lost)
+      db.batch([
+        db.prepare('INSERT INTO net_stalls (at, game, code, match, frame, delay, variant, slot, platform, slots) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(now, this.room?.game ?? 0, report.code, report.match, report.frame, report.delay, report.why, report.slot, report.platform,
+                JSON.stringify(report)),
+        db.prepare('DELETE FROM net_stalls WHERE id <= (SELECT id FROM net_stalls ORDER BY id DESC LIMIT 1 OFFSET ?)').bind(keep),
+      ]).catch((err) => console.error('net stall row:', String(err)));
+    } catch (err) { console.error('net stall row:', String(err)); }
+  }
+
   async save() {
     await this.ctx.storage.put('room', this.room);
     await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);

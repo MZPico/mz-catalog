@@ -126,3 +126,25 @@ CREATE TABLE IF NOT EXISTS net_desyncs (
   odd    INTEGER,             -- the odd slot, NULL when none stands out
   slots  TEXT    NOT NULL     -- the report, JSON
 );
+
+-- A lasting room's member lost as a stall (net-rooms.js stallReport), one row each, the last 200 kept (the
+-- insert deletes the older ones): which machine went quiet, when, at which frame. variant: 'stall' (the
+-- plain rule: the others sent nothing for RELAY_GONE_S waiting for it), 'overflow' (a paced card's held
+-- lines reached their limit), 'start' (its window stayed full before frame 0), 'no end' (no END by the
+-- deadline). `slots` is the report as JSON: per slot its platform, User-Agent family, paced / run-ahead /
+-- lockstep, its highest frame, the ms since its last message and since its last input, gone, ended, and for
+-- a paced member its held lines. Written only on a stall. (Added after 0.4.0-rc5: apply this statement by
+-- itself to an existing database.)
+CREATE TABLE IF NOT EXISTS net_stalls (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  at       INTEGER NOT NULL,    -- ms
+  game     INTEGER NOT NULL,
+  code     TEXT    NOT NULL,
+  match    INTEGER NOT NULL,    -- the room's match number
+  frame    INTEGER NOT NULL,    -- the highest frame the others reached
+  delay    INTEGER NOT NULL,    -- the host's input delay then
+  variant  TEXT    NOT NULL,    -- stall, overflow, start, no end
+  slot     INTEGER NOT NULL,    -- the slot lost
+  platform TEXT    NOT NULL,    -- its platform
+  slots    TEXT    NOT NULL     -- the report, JSON
+);

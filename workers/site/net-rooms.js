@@ -69,6 +69,7 @@ const RUNAHEAD = new Set(['browser', 'pc-dos', 'amiga', 'atari-st']);
 const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' hashes of that frame awaited this long at
                                             // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
 const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports
+const STALL_ROWS = 200;                     // net_stalls keeps the last this many reports (stallReport)
 // A desync's replay record (desyncReplay): every slot's input bytes as the relay passed them on (markers
 // included) for the match's first REPLAY_FRAMES frames, with the seed, the SETUP and the gone events, so that
 // BomberNet's tools/desync_replay.py can run the match offline and say which machine's hash is the right one.
@@ -82,6 +83,9 @@ export function desyncOdd(hs) {
   const odd = Object.keys(hs).filter((s) => vals.filter((v) => v === hs[s]).length === 1);
   return odd.length === 1 ? Number(odd[0]) : null;
 }
+
+/** a member's mode in a report (a desync's, a stall's): paced, run-ahead or lockstep; d its attachment */
+export const modeOf = (d) => (d?.pace ? 'paced' : RUNAHEAD.has(d?.platform) ? 'run-ahead' : 'lockstep');
 
 /** the frame bucket of a desync's tally: 0-9, 10-99, 100+ */
 export const frameBucket = (f) => (f < 10 ? 'f0-9' : f < 100 ? 'f10-99' : 'f100+');   // the platforms paced so (on a JSON-lines connection)
@@ -755,7 +759,8 @@ export class Lasting {
     this.markers.clear();
     play.forEach((m, i) => {
       if (m.d.slot !== i) { m.d.slot = i; send(m.ws, this.roomMsg(m)); }
-      r.roster.push({ order: m.d.order, slot: i, seated: false, gone: false, F: 0, ended: false, end: null, forfeited: false, highest: -1 });
+      r.roster.push({ order: m.d.order, slot: i, seated: false, gone: false, F: 0, ended: false, end: null, forfeited: false, highest: -1,
+                      platform: m.d.platform ?? 'other' });   // (platform: a stall's report, once it has left)
     });
     r.table = [0xFF, 0xFF, 0xFF, 0xFF];
     let p = 0;
@@ -982,7 +987,7 @@ export class Lasting {
     const ph = prev >= 0 ? this.hashes.get(prev) ?? {} : {};
     const slots = r.roster.map((e) => {
       const d = this.byOrder(e.order)?.d;
-      const platform = d?.platform ?? 'gone', mode = d?.pace ? 'paced' : RUNAHEAD.has(platform) ? 'run-ahead' : 'lockstep';
+      const platform = d?.platform ?? 'gone', mode = modeOf(d);
       return { slot: e.slot, platform, ua: d?.ua ?? '-', mode, gone: !!e.gone, hash: hs[e.slot] ?? null,
                prev: ph[e.slot] ?? null };
     });
@@ -995,6 +1000,32 @@ export class Lasting {
     console.log('desync', JSON.stringify(report));
     this.h.tallyLater(['net-desync', `${oddPlatform} ${frameBucket(frame)}`], ['net-desync-mix', mix]);
     this.h.desyncLater?.(report, now, DESYNC_ROWS);
+  }
+
+  /** a roster member about to be lost as a stall (why: 'stall', the plain rule; 'overflow', 'start', 'no end'):
+   * the room, the match, the frame the others reached (their highest, and lowest), the lost slot, the delay,
+   * and per slot its platform, User-Agent family, paced, run-ahead or lockstep, its highest frame, the ms since
+   * its last message (any, or the IDLE the runtime answered) and since its last input (null: none in this
+   * match), gone, ended, and for a paced one its held lines. Logged, and kept as a row of net_stalls (the last
+   * STALL_ROWS): writes only on a stall, never per input. As relay.py stall_report */
+  stallReport(lost, now, why) {
+    const r = this.room;
+    const slots = r.roster.map((e) => {
+      const m = this.byOrder(e.order), d = m?.d;
+      const x = { slot: e.slot, platform: d?.platform ?? e.platform ?? 'gone', ua: d?.ua ?? '-', mode: modeOf(d), highest: this.hi(e),
+                  msg: m ? now - this.lastSeen(m) : null, input: d?.lastInputAt ? now - d.lastInputAt : null,
+                  gone: !!e.gone, ended: !!e.ended };
+      if (d?.pace) x.held = d.pace.over ? HELD_MAX : d.pace.h ? this.held(d.pace).length : 0;   // (over: emptied at HELD_MAX)
+      if (e === lost) x.lost = true;
+      return x;
+    });
+    const others = r.roster.filter((e) => e !== lost && !e.gone).map((e) => this.hi(e));
+    const report = { code: r.code, match: r.matches ?? 0, why, slot: lost.slot, platform: this.byOrder(lost.order)?.d.platform ?? lost.platform ?? 'other',
+                     frame: others.length ? Math.max(...others) : this.hi(lost), low: others.length ? Math.min(...others) : this.hi(lost),
+                     lostFrame: this.hi(lost), delay: this.hostDelay ?? r.delay, lobbyDelay: r.delay, build: r.build ?? null,
+                     ms: r.startedAt ? now - r.startedAt : null, slots };
+    console.log('stall', JSON.stringify(report));
+    this.h.stallLater?.(report, now, STALL_ROWS);
   }
 
   /** what replays the match up to the desync offline (BomberNet tools/desync_replay.py): the seed, the SETUP
@@ -1050,6 +1081,9 @@ export class Lasting {
    * from F = its highest frame + 1 its slot carries the marker. why: the reason tallied (net-problem
    * "player lost: <why>", net-lost "<why> <platform>"), how when not given */
   lose(e, now, how, why = how) {
+    if (how === 'stall') {                       // (before anything changes: the report says how things stood)
+      try { this.stallReport(e, now, why); } catch (err) { console.error('stall report:', err?.stack ?? String(err)); }
+    }
     e.gone = true;
     e.highest = this.hi(e);
     e.F = e.highest + 1;
