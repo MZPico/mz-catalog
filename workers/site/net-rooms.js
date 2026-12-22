@@ -103,6 +103,18 @@ export const adapts = (m) => !NO_ADAPT.has(m?.d?.platform);
 /** a member's mode in a report (a desync's, a stall's): paced, run-ahead or lockstep; d its attachment */
 export const modeOf = (d) => (d?.pace ? 'paced' : RUNAHEAD.has(d?.platform) ? 'run-ahead' : 'lockstep');
 
+// ---- the diagnostics (BomberNet docs/net-protocol.md, "Diagnostics"): checked, logged, kept in the records, never
+// acted on. BYE [85h, why, at lo, at hi, err] (a FORFEIT of 5 bytes the same, why 7) ----
+export const BYE_WHY = { 2: 'relay-ended', 4: 'desync', 5: 'dropped', 7: 'forfeit', 9: 'silence', 10: 'net-error',
+  0x10: 'lobby-nolink', 0x11: 'relay-too-old', 0x12: 'deaf-break', 0x15: 'lobby-lost' };
+
+/** a BYE or a 0.4.0 FORFEIT, checked: null when it is not one (an older FORFEIT: 1 byte) */
+export function byeOf(b) {
+  if (!b || b.length < 5) return null;
+  return { why: b[1], name: BYE_WHY[b[1]] ?? 'unknown', at: b[2] | (b[3] << 8), err: b[4] };
+}
+
+
 /** a lasting room's record's waiting tallies as tally rows [metric, key, n, day], taken out of it */
 export function takeTallies(r) {
   const rows = Object.entries(r?.tallies ?? {}).map(([k, n]) => { const [day, metric, key] = k.split('\t'); return [metric, key, n, day]; });
@@ -134,6 +146,9 @@ const ARM_MS = 250;                         // a removal armed is confirmed no s
                                             // has acknowledged the arm's drawing (d.drawing)
 const OUTBOX_MAX = 8;                       // queued relay messages per member at most (FLAGS collapse to the latest)
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT = 0x84;
+export const UP_BYE = 0x85;                 // the diagnostics (BomberNet docs/net-protocol.md, "Diagnostics")
+const MATCH_WAIT_MS = 3000;                 // a match's record waits this long for the BYEs that follow its end
+const GAPS_KEPT = 16;                       // a member's last input intervals kept (a stall's report)
 const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
 const K_UP = 0x01, K_DOWN = 0x02, K_RIGHT = 0x04, K_LEFT = 0x08, K_SPACE = 0x10, K_BREAK = 0x80;
 const E_PARAM = 10;
@@ -148,6 +163,9 @@ export function relaySettings(env) {
     list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120),
     permanentPenalty: s('RELAY_PERMANENT_REMOVE_PENALTY_S', 30), permanentHold: s('RELAY_PERMANENT_HOLD_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
     removed: s('RELAY_REMOVED_S', 60),
+    // a member lost to the stall rule is told so and out of the room at once, its socket closed this much later:
+    // its BYE can still come (as relay.py's close_later)
+    byeWait: s('RELAY_BYE_WAIT_S', 2),
     // #117: a socket's messages, RELAY_MSG_RATE a second sustained with bursts of RELAY_MSG_BURST (a real match sends
     // about 17.5 a second per machine, 21 at most in any second, 175 in any 10 s; 4 machines at 60 ms frames
     // measured through a proxy, 2026-12-23); creates per address, RELAY_CREATES in RELAY_CREATE_WINDOW_S; a
@@ -210,7 +228,11 @@ export class Lasting {
     this.module = moduleFor(host.room.game);
     this.cache = new Map();                 // ws -> { ws, d (the attachment), saved (its JSON), want }
     this.dead = new Set();                  // sockets removed from the room (closed by the relay or by the peer)
-    this.closing = new Map();               // a machine the host removed -> when it is dropped
+    this.closing = new Map();               // a machine the host removed (or one parting) -> when it is dropped
+    this.partingReports = new Map();        // a parting member's order -> its stall's report, written as it closes
+    this.pendingMatch = null;               // a match's record waiting for the BYEs after its end
+    this.timing = new Map();                // a roster member's order -> its inputs' timing (timeInput)
+    this.frameFirst = new Map();            // frame -> when its first input came (timeInput), the last frames only
     this.markers = new Map();               // a gone entry's order -> its next marker frame
     this.hashes = new Map();                // frame -> { slot: hash }
     this.hashHigh = -1;
@@ -553,6 +575,10 @@ export class Lasting {
       try { this.matchReport(Date.now(), 'nobody left'); } catch (err) { console.error('match report:', err?.stack ?? String(err)); }
     }
     if (!this.closed) this.flushTallies(Date.now(), true);   // (the record goes with the room)
+    if (!this.closed) {
+      this.matchWrite();
+      for (const order of [...this.partingReports.keys()]) this.stallWrite(order, Date.now());
+    }
     this.closed = true;
     this.h.destroy().catch((err) => console.error('lasting room:', String(err)));
   }
@@ -562,6 +588,78 @@ export class Lasting {
     for (const m of this.list) { this.drop(m, -1, 'idle'); this.dead.add(m.ws); }
     this.list = [];
     this.delete();
+  }
+
+  // ---- the diagnostics ----
+  /** a BYE (y: checked, null: none) from the member whose data (attachment) is d, present or parting:
+   * logged (Workers Logs), tallied (net-bye: why and platform), kept on its roster entry while its match is on
+   * (the match's record, the stall's row), else on its data; one that comes after its match's end goes into
+   * that match's record while it waits (MATCH_WAIT_MS), else it is only logged. Never acted on */
+  diag(d, kind, y, now) {
+    if (!y || !d) return;
+    const r = this.room, match = r.matches ?? 0;
+    y.match = match;
+    const e = PLAYING.has(r.state) ? r.roster.find((x) => x.order === d.order) : null;
+    if (e) e[kind] = y;
+    else if (d.kind === 'L') d[kind] = y;
+    const late = !e && this.pendingMatch?.report.match === match ? this.pendingMatch.byOrder.get(d.order) : null;
+    if (late) late[kind] = y;
+    const rep = this.partingReports.get(d.order);   // (a stall's row, waiting for its socket to close)
+    if (rep) rep[kind] = y;
+    const where = kind === 'bye' && y.why >= 0x10 && y.why < 0x20 ? 'in the lobby' : `match ${match}${e ? '' : ' (over)'}`;
+    console.log(`room ${r.code}: ${kind.toUpperCase()} ${where} slot ${d.slot} ${d.platform ?? 'other'} "${d.ua ?? '-'}" ${JSON.stringify(y)}`);
+    if (kind === 'bye') this.h.tallyLater(['net-bye', `${y.name} ${d.platform ?? 'other'}`]);
+  }
+
+  /** a BYE from a socket lost to the stall rule (its attachment says parting) while it waits to be closed */
+  partUp(a, b, now) {
+    if (b[0] === UP_BYE) this.diag(a, 'bye', byeOf(b), now);
+  }
+
+  /** The relay's own timing of a member's inputs in this match, from their arrival (memory only, a few operations
+   * per input, nothing written per input; a reload starts it afresh): the inputs, the mean and longest interval
+   * between them (the first from the start), how many of its frames came after another member's of the same
+   * frame and by how much (mean, most), and its last GAPS_KEPT intervals (a stall's report: slower and slower,
+   * or stopped dead). */
+  timeInput(e, frame, now) {
+    let t = this.timing.get(e.order);
+    if (!t) this.timing.set(e.order, t = { n: 0, last: this.room.startedAt || now, sum: 0, max: 0, late: 0, lateSum: 0, lateMax: 0, gaps: [] });
+    const gap = now - t.last;
+    t.n++; t.sum += gap; t.last = now;
+    if (gap > t.max) t.max = gap;
+    t.gaps.push(gap);
+    if (t.gaps.length > GAPS_KEPT) t.gaps.shift();
+    const first = this.frameFirst.get(frame);
+    if (first === undefined) {
+      this.frameFirst.set(frame, now);
+      if (this.frameFirst.size > 256) for (const f of this.frameFirst.keys()) { if (this.frameFirst.size <= 128) break; this.frameFirst.delete(f); }
+    } else if (now > first) {
+      const by = now - first;
+      t.late++; t.lateSum += by;
+      if (by > t.lateMax) t.lateMax = by;
+    }
+  }
+
+  /** a member's timing for a record (gaps: its last intervals too) */
+  timingOf(e, now, gaps = false) {
+    const t = this.timing.get(e.order);
+    if (!t) return null;
+    const x = { inputs: t.n, avgMs: t.n ? Math.round(t.sum / t.n) : null, maxMs: t.max, silentMs: now - t.last,
+                late: t.late, lateAvgMs: t.late ? Math.round(t.lateSum / t.late) : null, lateMaxMs: t.lateMax };
+    if (gaps) x.lastMs = [...t.gaps];
+    return x;
+  }
+
+  /** a member lost to the stall rule: told so (dropped) and out of the room now, its socket closed RELAY_BYE_WAIT_S
+   * later (closeRemoved, by the alarm: its attachment says when, so a reload closes it too) */
+  part(m, now) {
+    const d = m.d;
+    send(m.ws, { op: 'dropped', slot: d.slot });
+    this.remove(m, now);
+    if (this.closed) { try { m.ws.close(1000, 'dropped'); } catch { /* */ } return; }
+    const at = now + this.S.byeWait;
+    try { m.ws.serializeAttachment({ kind: 'closed', closeAt: at, slot: d.slot, parting: true, order: d.order, platform: d.platform, ua: d.ua }); } catch { /* */ }
+    this.closing.set(m.ws, at);
   }
 
   // ---- the tallies ----
@@ -629,7 +727,9 @@ export class Lasting {
       }
     } else if (k === UP_KEYS && b.length >= 3) this.onKeys(m, b[1], b[2], now);
     else if (k === UP_END) this.onEnd(m, b, now);
+    else if (k === UP_BYE) this.diag(m.d, 'bye', byeOf(b), now);
     else if (k === UP_FORFEIT) {
+      this.diag(m.d, 'bye', byeOf(b), now);   // (0.4.0's has the BYE's layout, why 7; an older one: 1 byte)
       const e = this.entryOf(m), st = this.room.state;
       if (e && d.inMatch && !e.gone && (st === RUNNING || st === ENDING)) {
         e.forfeited = true;
@@ -742,9 +842,14 @@ export class Lasting {
     for (const [ws, at] of this.closing) {
       if (at > now) continue;
       this.closing.delete(ws);
-      let slot = 0;
-      try { slot = ws.deserializeAttachment()?.slot ?? 0; } catch { /* */ }
-      send(ws, { op: 'dropped', slot, reason: 'removed' });
+      let a = null;
+      try { a = ws.deserializeAttachment(); } catch { /* */ }
+      if (a?.parting) {                        // lost to the stall rule: told so already; its stall's row now
+        try { ws.close(1000, 'dropped'); } catch { /* */ }
+        this.stallWrite(a.order, now);
+        continue;
+      }
+      send(ws, { op: 'dropped', slot: a?.slot ?? 0, reason: 'removed' });
       try { ws.close(1000, 'removed'); } catch { /* */ }
     }
   }
@@ -901,10 +1006,12 @@ export class Lasting {
     this.hashHigh = -1;
     this.desync = null;
     this.endResult = null;
+    this.timing.clear();
+    this.frameFirst.clear();
     this.hostDelay = r.delay;
     if (this.replay) this.replay.seed = seed;
     r.matches = (r.matches ?? 0) + 1;          // (a desync report's match number)
-    r.lastInput = r.seenFloor = r.startedAt = now;
+    r.lastInput = r.seenFloor = r.startedAt = r.lastStartedAt = now;
     for (const e of r.roster) {
       const m = this.byOrder(e.order);
       if (!e.gone && m) send(m.ws, { op: 'start', seed, frame: 0, mask });
@@ -1031,6 +1138,7 @@ export class Lasting {
                                                // run-ahead too), so a repeat is a fault: ignored
     m.d.highest = Math.max(m.d.highest, frame);
     m.d.lastInputAt = this.room.lastInput = now;
+    this.timeInput(e, frame, now);
     if (frame >= this.S.frameEnd && this.room.state === RUNNING) {   // #119: before frame 65535, which no machine gets past
       if (this.desync) return this.desyncCheck(now, true);
       console.log(`room ${this.room.code}: match ${this.room.matches ?? 0} at frame ${frame}, the frame limit: void`);
@@ -1134,6 +1242,7 @@ export class Lasting {
                   gone: !!e.gone, ended: !!e.ended };
       if (d?.pace) x.held = d.pace.over ? HELD_MAX : d.pace.h ? this.held(d.pace).length : 0;   // (over: emptied at HELD_MAX)
       if (e === lost) x.lost = true;
+      x.timing = this.timingOf(e, now, true);
       return x;
     });
     const others = r.roster.filter((e) => e !== lost && !e.gone).map((e) => this.hi(e));
@@ -1143,6 +1252,21 @@ export class Lasting {
                      frame: others.length ? Math.max(...others) : this.hi(lost), low: others.length ? Math.min(...others) : this.hi(lost),
                      lostFrame: this.hi(lost), delay: starting ? r.delay : this.hostDelay ?? r.delay, lobbyDelay: r.delay, build: r.build ?? null,
                      ms: r.startedAt ? now - r.startedAt : null, slots };
+    const d = this.byOrder(lost.order)?.d;
+    if (d && !this.closed) {                   // it parts (part): its row waits for its BYE, until its
+      this.partingReports.set(lost.order, report);   // socket closes (memory only: a reload loses the row)
+      report.bye = lost.bye ?? null;
+    } else {
+      console.log('stall', JSON.stringify(report));
+      this.h.stallLater?.(report, now, STALL_ROWS);
+    }
+  }
+
+  /** a parting member's stall row, with what it said meanwhile */
+  stallWrite(order, now) {
+    const report = this.partingReports.get(order);
+    if (!report) return;
+    this.partingReports.delete(order);
     console.log('stall', JSON.stringify(report));
     this.h.stallLater?.(report, now, STALL_ROWS);
   }
@@ -1167,6 +1291,9 @@ export class Lasting {
                   mode: d ? modeOf(d) : RUNAHEAD.has(e.platform) ? 'run-ahead' : 'lockstep', name: d?.name ?? e.name ?? '',
                   highest: this.hi(e), out: e.forfeited ? 'forfeit' : e.gone ? `lost: ${e.why ?? '?'}` : e.ended ? 'ended' : 'played' };
       if (e.close) x.close = e.close;
+      const bye = e.bye ?? d?.bye;             // (this match's only)
+      if (bye?.match === (r.matches ?? 0)) x.bye = bye;
+      x.timing = this.timingOf(e, now);
       return x;
     });
     const res = how === 'finished' ? this.endResult ?? null : null;
@@ -1181,8 +1308,20 @@ export class Lasting {
                      frames: Math.max(-1, ...r.roster.map((e) => this.hi(e))) + 1, mode: r.mode, result, note,
                      delay: r.delay, settled: this.hostDelay ?? r.delay, build: r.build ?? null, players: r.total,
                      winner, end: res, members };
-    console.log('match', JSON.stringify(report));
-    this.h.matchLater?.(report, now, MATCH_ROWS);
+    this.matchWrite();                         // (one still waiting goes first)
+    const byOrder = new Map(order.map((e, i) => [e.order, members[i]]));
+    const timer = setTimeout(() => this.matchWrite(), MATCH_WAIT_MS);
+    this.pendingMatch = { report, at: now, byOrder, timer };
+  }
+
+  /** the waiting match's record, to its row (MATCH_WAIT_MS after its end, or when the room closes) */
+  matchWrite() {
+    const p = this.pendingMatch;
+    if (!p) return;
+    this.pendingMatch = null;
+    clearTimeout(p.timer);
+    console.log('match', JSON.stringify(p.report));
+    this.h.matchLater?.(p.report, p.at, MATCH_ROWS);
   }
 
   /** what replays the match up to the desync offline (BomberNet tools/desync_replay.py): the seed, the SETUP
@@ -1259,10 +1398,9 @@ export class Lasting {
       m.d.keys = 0xFF;                           // a key held from the match is not a press
       m.d.nops = 4;                              // back in the lobby: the round trip sampled afresh
       m.d.sentAt = {};
-    } else if (m && how === 'stall') {         // closed, and out of the room
+    } else if (m && how === 'stall') {         // out of the room, closed in a moment (part)
       m.d.inMatch = false;
-      this.drop(m, m.d.slot);
-      this.remove(m, now);
+      this.part(m, now);
       if (this.closed) return;
     }
     if (how !== 'forfeit') this.h.tallyLater(['net-problem', `player lost: ${why}`], ['net-lost', `${why} ${platform}`]);

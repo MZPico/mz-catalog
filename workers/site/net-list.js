@@ -120,6 +120,8 @@ export class ListRoom {
             d.version = Math.min(b[1], LOBBY_VERSION);
             d.local = Math.min(Math.max(b[2], 1), 3);
             this.read(v, now);
+          } else if (b[0] === 0x85 && b.length >= 5) {   // a BYE (BomberNet docs/net-protocol.md, "Diagnostics"): logged only
+            console.log(`room LIST: BYE in the list room ${d.platform ?? 'other'} "${d.ua ?? '-'}" why ${b[1]} at ${b[2] | (b[3] << 8)} err ${b[4]}`);
           } else if (b[0] === UP_KEYS && b.length >= 3) {
             if (!this.data.has(d.build) && !v.loading) {   // (woken: the lines are read again, the snap kept by code)
               v.loading = true;

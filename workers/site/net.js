@@ -57,7 +57,7 @@
 // and a row per match in net_matches (net-rooms.js matchReport: the room code, the machines and the names the
 // players chose, how it ended; no addresses), the last 2000
 
-import { Lasting, lastingRoom, relaySettings, takeTallies, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
+import { Lasting, lastingRoom, relaySettings, takeTallies, UP_BYE, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
 import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
 import { clean as cleanText, permanentBuild, permanentCodes } from './net-modules.js';
@@ -553,6 +553,14 @@ export class NetRoom {
         await this.lasting.init();
         this.tallyLater(['net-rooms', 'created']);
       }
+    }
+
+    if (a?.kind === 'closed') {              // out of the room (removed, lost): only a parting member's diagnostics
+      if (a.parting && this.lasting && op === 'msg' && Number(msg.to) === RELAY_ADDR && String(msg.data ?? '').length <= 64) {
+        const b = fromHex(String(msg.data ?? ''));
+        if (b?.length && b[0] === UP_BYE) this.lasting.partUp(a, b, Date.now());
+      }
+      return;
     }
 
     if (this.lasting) {                      // a lasting room: its members, and joins to it
