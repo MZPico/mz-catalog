@@ -24,6 +24,11 @@
     // release, together with titles/bombernet/meta.yaml's rooms.build (net-modules.js permanentBuild)
     "RELAY_PERMANENT_BUILD": "2049" },
   "send_email": [{ "name": "REPORT_MAIL" }],
+  // Workers Logs (staging only for now): the console lines only (the relay's desync, stall and match reports,
+  // errors), no invocation log per request: every WebSocket message is an invocation, and a match's would fill
+  // the Free plan's 0.5 GB a day of ingestion (Cloudflare stops ingesting past it until 00:00 UTC; nothing is
+  // charged on Free). Kept 7 days; the dashboard's Workers & Pages > mz-catalog-staging > Logs.
+  "observability": { "enabled": true, "head_sampling_rate": 1, "logs": { "enabled": true, "invocation_logs": false } },
   // Multiplayer relay (workers/site/net.js): one Durable Object per room, SQLite-backed
   // (the only kind on the free plan), reached through /net.
   // Lasting rooms' time limits are optional vars (workers/site/net-rooms.js, relaySettings):
