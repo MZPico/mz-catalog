@@ -1012,7 +1012,9 @@ export class Lasting {
     const r = this.room;
     const slots = r.roster.map((e) => {
       const m = this.byOrder(e.order), d = m?.d;
-      const x = { slot: e.slot, platform: d?.platform ?? e.platform ?? 'gone', ua: d?.ua ?? '-', mode: modeOf(d), highest: this.hi(e),
+      // (a member that has left: its mode from the platform its entry kept; a paced one was paced only while here)
+      const mode = d ? modeOf(d) : RUNAHEAD.has(e.platform) ? 'run-ahead' : 'lockstep';
+      const x = { slot: e.slot, platform: d?.platform ?? e.platform ?? 'gone', ua: d?.ua ?? '-', mode, highest: this.hi(e),
                   msg: m ? now - this.lastSeen(m) : null, input: d?.lastInputAt ? now - d.lastInputAt : null,
                   gone: !!e.gone, ended: !!e.ended };
       if (d?.pace) x.held = d.pace.over ? HELD_MAX : d.pace.h ? this.held(d.pace).length : 0;   // (over: emptied at HELD_MAX)
@@ -1020,9 +1022,11 @@ export class Lasting {
       return x;
     });
     const others = r.roster.filter((e) => e !== lost && !e.gone).map((e) => this.hi(e));
-    const report = { code: r.code, match: r.matches ?? 0, why, slot: lost.slot, platform: this.byOrder(lost.order)?.d.platform ?? lost.platform ?? 'other',
+    // a 'start' stall comes before sendStart: the match about to start is the next number, at the lobby's delay
+    const starting = r.state === STARTING;
+    const report = { code: r.code, match: (r.matches ?? 0) + (starting ? 1 : 0), why, slot: lost.slot, platform: this.byOrder(lost.order)?.d.platform ?? lost.platform ?? 'other',
                      frame: others.length ? Math.max(...others) : this.hi(lost), low: others.length ? Math.min(...others) : this.hi(lost),
-                     lostFrame: this.hi(lost), delay: this.hostDelay ?? r.delay, lobbyDelay: r.delay, build: r.build ?? null,
+                     lostFrame: this.hi(lost), delay: starting ? r.delay : this.hostDelay ?? r.delay, lobbyDelay: r.delay, build: r.build ?? null,
                      ms: r.startedAt ? now - r.startedAt : null, slots };
     console.log('stall', JSON.stringify(report));
     this.h.stallLater?.(report, now, STALL_ROWS);
