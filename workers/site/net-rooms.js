@@ -75,7 +75,12 @@ const MATCH_ROWS = 2000;
 // state changes that make them: a start, a loss, an end) and go to D1 together at most this long after the
 // first of them, and when the room closes: a busy room writes them about once a minute, as a handful of
 // upserts, not one batch per event. They survive an eviction with the record; the numbers are the same.
-const TALLY_FLUSH_MS = 60 * 1000;                    // net_matches keeps the last this many matches (matchReport)
+const TALLY_FLUSH_MS = 60 * 1000;
+// #119: net_frame is 16 bits on every machine and the relays refuse frames past 65535: a match whose highest
+// frame reaches FRAME_END (about 65 minutes at 60 ms) is ended by the relay, void (it has no END to score)
+const FRAME_END = 65400;
+const FRAME_MS = 60;                        // a step's time on the real machines (the pace, for the slow rule)
+const SLOW_PACE = 0.25;                     // #118: the match running below this share of the pace ...                    // net_matches keeps the last this many matches (matchReport)
 // A desync's replay record (desyncReplay): every slot's input bytes as the relay passed them on (markers
 // included) for the match's first REPLAY_FRAMES frames, with the seed, the SETUP and the gone events, so that
 // BomberNet's tools/desync_replay.py can run the match offline and say which machine's hash is the right one.
@@ -89,6 +94,11 @@ export function desyncOdd(hs) {
   const odd = Object.keys(hs).filter((s) => vals.filter((v) => v === hs[s]).length === 1);
   return odd.length === 1 ? Number(odd[0]) : null;
 }
+
+/** #127: a machine that adapts the delay when it holds slot 0: every one but the Spectrum builds (PLAT_NET_NO_ADAPT,
+ * c/platform/zx/plat_config.h: the 48K, the 128K and the Next, by their pf=) */
+const NO_ADAPT = new Set(['zx-spectrum-48k', 'element-zx-128k', 'zx-spectrum-next']);
+export const adapts = (m) => !NO_ADAPT.has(m?.d?.platform);
 
 /** a member's mode in a report (a desync's, a stall's): paced, run-ahead or lockstep; d its attachment */
 export const modeOf = (d) => (d?.pace ? 'paced' : RUNAHEAD.has(d?.platform) ? 'run-ahead' : 'lockstep');
@@ -130,13 +140,25 @@ const E_PARAM = 10;
 
 /** The time limits (docs/rooms-design.md, "Settings"): Worker vars, in seconds; here in ms. */
 export function relaySettings(env) {
-  const s = (name, def) => { const v = Number(env?.[name]); return (Number.isFinite(v) && v > 0 ? v : def) * 1000; };
+  const n = (name, def) => { const v = Number(env?.[name]); return Number.isFinite(v) && v > 0 ? v : def; };
+  const s = (name, def) => n(name, def) * 1000;
   const S = {
     gone: s('RELAY_GONE_S', 6), end: s('RELAY_END_S', 10), stall: s('RELAY_STALL_S', 60),
     silent: s('RELAY_SILENT_S', 30), idle: s('RELAY_IDLE_S', 600), countdown: s('RELAY_COUNTDOWN_S', 4),
     list: s('RELAY_LIST_S', 10), permanentHost: s('RELAY_PERMANENT_HOST_S', 120),
     permanentPenalty: s('RELAY_PERMANENT_REMOVE_PENALTY_S', 30), permanentHold: s('RELAY_PERMANENT_HOLD_S', 10), joinWindow: s('RELAY_JOIN_WINDOW_S', 600), joinFails: s('RELAY_JOIN_FAILS', 30) / 1000,
     removed: s('RELAY_REMOVED_S', 60),
+    // #117: a socket's messages, RELAY_MSG_RATE a second sustained with bursts of RELAY_MSG_BURST (a real match sends
+    // about 17.5 a second per machine, 21 at most in any second, 175 in any 10 s; 4 machines at 60 ms frames
+    // measured through a proxy, 2026-12-23); creates per address, RELAY_CREATES in RELAY_CREATE_WINDOW_S; a
+    // socket's create or join, and a lasting room member's HELLO, within RELAY_HELLO_S
+    msgRate: n('RELAY_MSG_RATE', 60), msgBurst: n('RELAY_MSG_BURST', 600),
+    creates: n('RELAY_CREATES', 10), createWindow: s('RELAY_CREATE_WINDOW_S', 600), hello: s('RELAY_HELLO_S', 10),
+    // #121: machines per address (the join limit's hash) in a permanent room at most
+    permanentPerAddr: n('RELAY_PERMANENT_PER_ADDR', 3),
+    // #118: ... with one member the sole slowest for RELAY_SLOW_S: it is lost (as a stall, 'slow')
+    slow: s('RELAY_SLOW_S', 20),
+    frameEnd: n('RELAY_FRAME_END', FRAME_END),   // (tests only: a lower limit)
   };
   S.warn = Math.min(60000, S.idle / 2);     // the idle warning comes this long before the close
   return S;
@@ -361,6 +383,12 @@ export class Lasting {
       }
       const p = this.passAt(now);
       if (p != null && p > now) ds.push(p);          // (only a future one: never an alarm loop)
+      if (r.permanent) {                             // a member's idle warning, then its eviction (idleMembers)
+        for (const m of lobby) {
+          const w = m.d.lastKey + S.idle - S.warn;
+          ds.push(w > now ? w : m.d.lastKey + S.idle);
+        }
+      }
     } else if (r.state === COUNTDOWN) {
       if (r.cdDeadline == null) ds.push(r.cdBegin + FLAGS_WAIT_MS);
       else {
@@ -428,12 +456,19 @@ export class Lasting {
     });
   }
 
-  /** a join: 'joined', 'full' (after the silent members are gone), or 'gone' when removing them
+  /** a join: 'joined', 'full' (after the silent members are gone), 'crowded' (a permanent room with as many
+   * machines from that address as it takes), or 'gone' when removing them
    * emptied the room, which is then deleted (the joiner gets "room unknown", as from relay.py) */
   join(ws, a, now, onJoin = () => {}) {
-    let full = false;
+    let full = false, crowded = false;
     this.event(now, () => {
       if (this.list.length >= SLOTS) { full = true; return; }
+      // #121: a permanent room takes RELAY_PERMANENT_PER_ADDR machines from one address at most (its hash;
+      // none without STATS_SALT): a script cannot fill PLAY and CZSK from one address
+      if (this.room.permanent && a.addr && this.list.filter((m) => m.d.addr === a.addr).length >= this.S.permanentPerAddr) {
+        crowded = true;
+        return;
+      }
       onJoin();                                  // (its changes to the room are written with the join)
       const held = new Set(this.list.map((m) => m.d.slot));
       let slot = 0;
@@ -446,7 +481,7 @@ export class Lasting {
       this.postMembers();
       this.idleReset(now);
     });
-    return this.closed ? 'gone' : full ? 'full' : 'joined';
+    return this.closed ? 'gone' : full ? 'full' : crowded ? 'crowded' : 'joined';
   }
 
   /** a member's socket closed (close: the WebSocket close code and reason, null for an error) */
@@ -491,6 +526,18 @@ export class Lasting {
     }
     this.postMembers();
     this.idleReset(now);
+  }
+
+  /** the relay closes a member's socket with a code of its own (1008: too many messages, no HELLO in time): it
+   * leaves the room as one whose socket closed so */
+  kick(ws, now, code, reason) {
+    const m = this.member(ws);
+    if (!m) { try { ws.close(code, reason); } catch { /* */ } return; }
+    this.event(now, () => {
+      send(ws, { op: 'dropped', slot: m.d.slot, reason });
+      this.remove(m, now, { code, reason });   // (retire: its attachment says closed)
+      try { ws.close(code, reason); } catch { /* */ }
+    });
   }
 
   /** the relay ends a member's connection: `dropped` with its slot (-1: the room closes), then close */
@@ -803,10 +850,21 @@ export class Lasting {
     if (play.reduce((n, m) => n + m.d.local, 0) < 2) return this.cancel(now, 'NOT ENOUGH PLAYERS');
     this.flagsOff();
     const host = this.host();
-    play.sort((x, y) => (x === host ? 0 : 1) - (y === host ? 0 : 1) || this.rank(x) - this.rank(y));   // the host gets slot 0
+    play.sort((x, y) => (x === host ? 0 : 1) - (y === host ? 0 : 1) || this.rank(x) - this.rank(y));   // seat order: the host first
+    // #127: slot 0 is the slot whose machine decides the input delay in the match (netplay.c adapt_window; the
+    // other machines follow its delay byte); nothing else in the game depends on it: the seats, the players'
+    // colours and PLAYER n follow the seat table, which stays in this order. A Spectrum (PLAT_NET_NO_ADAPT: it
+    // keeps the lobby's delay as the deciding machine) is dealt slot 0 only when no machine can adapt: the first
+    // seated one that can gets it; the others 1 and up in seat order
+    const seatedOf = new Set();
+    for (let i = 0, p = 0; i < play.length && p < 4; p += play[i].d.local, i++) seatedOf.add(play[i]);
+    const lead = play.find((m) => adapts(m) && seatedOf.has(m)) ?? play.find(adapts) ?? play[0];
+    const slots = new Map([[lead, 0]]);
+    for (const m of play) if (!slots.has(m)) slots.set(m, slots.size);
     r.roster = [];
     this.markers.clear();
-    play.forEach((m, i) => {
+    play.forEach((m) => {
+      const i = slots.get(m);
       if (m.d.slot !== i) { m.d.slot = i; send(m.ws, this.roomMsg(m)); }
       r.roster.push({ order: m.d.order, slot: i, seated: false, gone: false, F: 0, ended: false, end: null, forfeited: false, highest: -1,
                       platform: m.d.platform ?? 'other', ua: m.d.ua ?? '-', name: m.d.name ?? '' });   // (a stall's report and the
@@ -814,7 +872,7 @@ export class Lasting {
     });
     r.table = [0xFF, 0xFF, 0xFF, 0xFF];
     let p = 0;
-    for (const e of r.roster) {                // seat the players in slot order, up to 4
+    for (const e of r.roster) {                // seat the players in seat order (the roster's), up to 4
       const m = this.byOrder(e.order);
       for (let local = 0; local < m.d.local; local++) {
         if (p < 4) { r.table[p++] = e.slot * 4 + local; e.seated = true; }
@@ -973,6 +1031,12 @@ export class Lasting {
                                                // run-ahead too), so a repeat is a fault: ignored
     m.d.highest = Math.max(m.d.highest, frame);
     m.d.lastInputAt = this.room.lastInput = now;
+    if (frame >= this.S.frameEnd && this.room.state === RUNNING) {   // #119: before frame 65535, which no machine gets past
+      if (this.desync) return this.desyncCheck(now, true);
+      console.log(`room ${this.room.code}: match ${this.room.matches ?? 0} at frame ${frame}, the frame limit: void`);
+      this.h.tallyLater(['net-problem', 'frame limit']);
+      return this.backToLobby(now, 'TIME LIMIT - MATCH VOID', 'frame limit');
+    }
     if (!m.d.nonzero && this.module.playersNonzero(raw)) m.d.nonzero = true;
     const paced = this.room.roster.filter((x) => !x.gone && this.byOrder(x.order)?.d.pace);
     if (e.slot === 0) {                          // the host's delay byte (the game's module reads it), for each paced
@@ -1219,6 +1283,26 @@ export class Lasting {
     }
   }
 
+  /** #118: a member that has been the sole slowest (the only one at the lowest highest frame, behind the
+   * others) for RELAY_SLOW_S while the match ran below SLOW_PACE of its pace (the highest frame moved less than
+   * a quarter of RELAY_SLOW_S / 60 ms) is lost, as a stall ('slow', a row of net_stalls): a browser tab in
+   * the background sends a frame a second or so, never silent long enough for the stall rule, and the
+   * others crawl with it. The window starts again whenever another member is lowest, or a tie, or the pace
+   * was fine over it. Memory only (a reload starts it afresh). As relay.py's slow_check */
+  slowCheck(now) {
+    const act = this.room.roster.filter((e) => !e.gone && !e.ended);
+    const his = act.map((e) => this.hi(e)), low = Math.min(...his), top = Math.max(...his);
+    const lows = act.filter((e) => this.hi(e) === low);
+    if (act.length < 2 || low >= top || lows.length !== 1) { this.slow = null; return; }
+    const e = lows[0];
+    if (this.slow?.order !== e.order) { this.slow = { order: e.order, since: now, top }; return; }
+    if (now - this.slow.since < this.S.slow) return;
+    if ((top - this.slow.top) * FRAME_MS < SLOW_PACE * (now - this.slow.since)) {
+      this.slow = null;
+      this.lose(e, now, 'stall', 'slow');
+    } else this.slow = { order: e.order, since: now, top };
+  }
+
   finish(now) {
     if (this.desync) return this.desyncCheck(now, true);   // (never scored while a desync waits)
     const r = this.room;
@@ -1255,6 +1339,8 @@ export class Lasting {
       }
     }
     for (const m of this.list) Object.assign(m.d, { sittingOut: false, cursor: CUR_MODE, armed: false, pace: undefined });   // (the host's cursor: MODE)
+    for (const m of this.list) m.d.lastKey = Math.max(m.d.lastKey ?? 0, now);   // (#121: the lobby's idle time starts afresh)
+    this.slow = null;
     if (r.startedAt) {
       try { this.matchReport(now, how, note); } catch (err) { console.error('match report:', err?.stack ?? String(err)); }
       const seconds = Math.round((now - r.startedAt) / 1000);
@@ -1315,6 +1401,28 @@ export class Lasting {
     }
   }
 
+  /** #121: in a permanent room's lobby a member with no key for RELAY_IDLE_S leaves (dropped, 'idle'), the
+   * last minute with the idle warning on its row 5 (idleWarned): a machine parked in PLAY or CZSK, or a script
+   * that only heartbeats, does not hold a place for good. Its time counts from its join, its last key, and the
+   * end of the last match (backToLobby); the room's own idle close stays as it is */
+  idleMembers(now) {
+    const r = this.room;
+    if (!r.permanent || r.state !== LOBBY) return;
+    for (const m of [...this.list]) {
+      if (m.d.inMatch || now - m.d.lastKey < this.S.idle) continue;
+      this.drop(m, m.d.slot, 'idle');
+      this.remove(m, now);
+      this.h.tallyLater(['net-problem', 'idle in a permanent room']);
+      if (this.closed) return;
+    }
+  }
+
+  /** the member's idle warning (a permanent room's lobby: its eviction a minute away) */
+  idleWarned(m, now) {
+    const r = this.room;
+    return !!r.permanent && r.state === LOBBY && !m.d.inMatch && now - m.d.lastKey >= this.S.idle - this.S.warn;
+  }
+
   /** lobby members silent for RELAY_SILENT_S (no message, no IDLE) are removed; `except` just spoke */
   silence(now, except = null) {
     for (const m of [...this.list]) {
@@ -1346,11 +1454,14 @@ export class Lasting {
     }
     this.silence(now);
     if (this.closed) return;
+    this.idleMembers(now);
+    if (this.closed) return;
     if (r.state === RUNNING || r.state === ENDING) {
       for (const e of r.roster) {
         if (!e.gone && now - this.seen(e) >= PACE_SILENT_MS && this.heldUpTo(e, this.hi(e))) this.release(e, true);
       }
       this.goneCheck(now);
+      if (!this.closed && r.state === RUNNING) this.slowCheck(now);
     }
     if (this.closed) return;
     if (r.state === LOBBY) {

@@ -282,6 +282,21 @@ async function graphql(env, query) {
   return data.data.viewer.zones[0];
 }
 
+/** A query of the account's analytics (the free plan's daily usage): the account's part of the answer. Needs
+ * CF_ANALYTICS_TOKEN with Account > Account Analytics > Read, and the var ACCOUNT_ID */
+export async function accountGraphql(env, query) {
+  const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query }),
+  });
+  const data = await res.json();
+  if (data.errors?.length) throw new Error(data.errors[0].message);
+  const a = data.data?.viewer?.accounts?.[0];
+  if (!a) throw new Error('no account in the answer (ACCOUNT_ID, or the token has no Account Analytics)');
+  return a;
+}
+
 /** One UTC day of Cloudflare analytics into metrics_daily (idempotent: values are set, not added).
  * Row limits keep the work inside the free plan's 10 ms of CPU: the long tail of
  * user agents and paths is one-off visits that change no total worth reading. */

@@ -61,6 +61,7 @@ import { Lasting, lastingRoom, relaySettings, takeTallies, fromHex, IDLE_LINE, P
 import { ListRoom, LIST_CODE } from './net-list.js';
 import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
 import { clean as cleanText, permanentBuild, permanentCodes } from './net-modules.js';
+import { accountGraphql } from './metrics.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
@@ -110,6 +111,35 @@ export function keepsUpOf(request) {
   return /^MZPico/.test(ua) && ua.split(/\s+/).some((t) => { const m = /^netq\/([0-9]{1,3})$/.exec(t); return !!m && Number(m[1]) >= 1; });
 }
 
+// The daily D1 budget (#117): the free plan's 100,000 rows written a day are the account's, production's and
+// staging's databases and the site's own counters together. The relay's optional writes (its tallies, its
+// desync, stall and match rows) stop for the rest of the UTC day once the account has written RELAY_D1_BUDGET
+// rows (80,000), so that what the game needs (the registry: the room lists, the chosen codes) keeps going.
+// The day's figure is Cloudflare's (GraphQL, d1AnalyticsAdaptiveGroups, a few minutes late), asked at most
+// every D1_CHECK_MS per isolate, never waited for; without CF_ANALYTICS_TOKEN and ACCOUNT_ID nothing stops.
+const D1_CHECK_MS = 10 * 60 * 1000;
+const d1Usage = { day: null, rows: null, at: 0, pending: null, off: null };
+
+async function d1RowsToday(env, day) {
+  const a = await accountGraphql(env, `{ viewer { accounts(filter:{accountTag:"${env.ACCOUNT_ID}"}) {
+    d1: d1AnalyticsAdaptiveGroups(limit:1, filter:{date:"${day}"}) { sum { rowsWritten } } } } }`);
+  return a?.d1?.[0]?.sum?.rowsWritten ?? 0;
+}
+
+/** may an optional D1 write go now (see D1_CHECK_MS)? */
+export function optionalWrite(env, now = Date.now()) {
+  const day = new Date(now).toISOString().slice(0, 10), budget = Number(env?.RELAY_D1_BUDGET) || 80000;
+  if (env?.RELAY_TEST_EVICT === '1' && env.RELAY_TEST_D1_ROWS) return Number(env.RELAY_TEST_D1_ROWS) < budget;   // (tests)
+  if (env?.CF_ANALYTICS_TOKEN && env.ACCOUNT_ID && !d1Usage.pending && now - d1Usage.at >= D1_CHECK_MS) {
+    d1Usage.at = now;
+    d1Usage.pending = d1RowsToday(env, day).then((rows) => { d1Usage.day = day; d1Usage.rows = rows; })
+      .catch((err) => console.error('net d1 budget:', String(err))).finally(() => { d1Usage.pending = null; });
+  }
+  const over = d1Usage.day === day && d1Usage.rows >= budget;
+  if (over && d1Usage.off !== day) { d1Usage.off = day; console.log(`net d1 budget: ${d1Usage.rows} rows written today, optional writes off`); }
+  return !over;
+}
+
 const COUNT = `INSERT INTO metrics_daily (day, metric, key, value) VALUES (?, ?, ?, ?)
   ON CONFLICT (day, metric, key) DO UPDATE SET value = value + excluded.value`;
 
@@ -124,6 +154,9 @@ export class NetRoom {
     this.hashes = new Map();            // frame -> { slot: hash }
     this.lasting = null;                // a lasting room's state machine (net-rooms.js)
     this.viewers = null;                // the list room (net-list.js), in the object `<game>:LIST`
+    this.S = relaySettings(env);
+    this.budgets = new WeakMap();       // ws -> its message budget (memory only: an eviction refills it)
+    this.helloTimers = new Map();       // ws -> the timer of its create / join / HELLO deadline
     // A lasting room's heartbeat (IDLE) is answered by the runtime: a quiet lobby never wakes the object.
     // Not in the list room, where a viewer after GO gets nothing (load() clears it, should the name be unknown).
     let name = null;
@@ -167,6 +200,15 @@ export class NetRoom {
     await this.loadLimits();
     const now = Date.now();
     this.sweepLimits(now);
+    if (op === 'create') {                     // #117: creates per address, RELAY_CREATES in RELAY_CREATE_WINDOW_S
+      const c = (this.creates.get(key) ?? []).filter((x) => x > now - S.createWindow);   // (memory only: a soft limit)
+      const over = c.length >= S.creates;
+      if (!over) c.push(now);
+      this.creates.delete(key);
+      if (c.length) this.creates.set(key, c);
+      for (const k of this.creates.keys()) { if (this.creates.size <= LIMIT_KEYS) break; this.creates.delete(k); }
+      return Response.json({ blocked: over, t: null });
+    }
     let t = (this.limits.get(key) ?? []).filter((x) => x > now - S.joinWindow);
     if (op === 'ok') {
       const i = t.indexOf(stamp);
@@ -202,6 +244,7 @@ export class NetRoom {
     if (this.limits) return;                   // after a load: the blocks still running
     this.limits = new Map();
     this.blocks = new Map();
+    this.creates = new Map();                  // address key -> its creates in the window
     if (!(await this.ctx.storage.get('limiter'))) await this.ctx.storage.put('limiter', 1);   // (the alarm knows it by this)
     const now = Date.now(), gone = [];
     for (const [k, until] of await this.ctx.storage.list({ prefix: 'b:' })) {
@@ -214,6 +257,7 @@ export class NetRoom {
   sweepLimits(now) {
     const S = relaySettings(this.env);
     for (const [k, t] of this.limits) if (!t.some((x) => x > now - S.joinWindow)) this.limits.delete(k);
+    for (const [k, t] of this.creates) if (!t.some((x) => x > now - S.createWindow)) this.creates.delete(k);
     for (const [k, until] of this.blocks) {
       if (until > now) continue;
       this.blocks.delete(k);
@@ -259,7 +303,7 @@ export class NetRoom {
 
   /** a desync's report (net-rooms.js desyncReport) as a row of net_desyncs, the last `keep` kept */
   desyncLater(report, now, keep) {
-    if (!this.env.STATS) return;
+    if (!this.env.STATS || !optionalWrite(this.env, now)) return;
     const db = this.env.STATS;
     try {                                       // (a throw here, prepare or bind, must not keep the match from its void)
       db.batch([
@@ -272,7 +316,7 @@ export class NetRoom {
 
   /** a stall's report (net-rooms.js stallReport) as a row of net_stalls, the last `keep` kept */
   stallLater(report, now, keep) {
-    if (!this.env.STATS) return;
+    if (!this.env.STATS || !optionalWrite(this.env, now)) return;
     const db = this.env.STATS;
     try {                                       // (a throw here must not keep the member from being lost)
       db.batch([
@@ -286,7 +330,7 @@ export class NetRoom {
 
   /** a match's record (net-rooms.js matchReport) as a row of net_matches, the last `keep` kept */
   matchLater(report, now, keep) {
-    if (!this.env.STATS) return;
+    if (!this.env.STATS || !optionalWrite(this.env, now)) return;
     const db = this.env.STATS;
     try {                                       // (a throw here must not keep the room from its lobby)
       db.batch([
@@ -310,7 +354,7 @@ export class NetRoom {
 
   /** Add to the statistics: [metric, key, n, day (default today, UTC)]. A count is never worth breaking a game for. */
   async tally(...rows) {
-    if (!this.env.STATS || !rows.length) return;
+    if (!this.env.STATS || !rows.length || !optionalWrite(this.env)) return;
     const today = new Date().toISOString().slice(0, 10);
     try {
       await this.env.STATS.batch(rows.map(([metric, key, n = 1, day = today]) => this.env.STATS.prepare(COUNT).bind(day, metric, String(key), n)));
@@ -388,12 +432,68 @@ export class NetRoom {
     this.ctx.acceptWebSocket(server);
     // slot -2 = handshake pending (create or join must come first)
     server.serializeAttachment({ slot: -2, ready: false, create, game, code, bin, list, perm, lim, addr, platform: platformOf(request, url), netq: keepsUpOf(request), ua: uaFamily(request) });
+    this.armHello(server);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** #117: a socket's message budget, a bucket of RELAY_MSG_BURST refilled at RELAY_MSG_RATE a second; past it the
+   * socket is closed with 1008 (a lasting room's member leaves as one whose socket closed so) */
+  withinBudget(ws, a, now) {
+    let b = this.budgets.get(ws);
+    if (!b) this.budgets.set(ws, b = { tokens: this.S.msgBurst, at: now });
+    b.tokens = Math.min(this.S.msgBurst, b.tokens + ((now - b.at) / 1000) * this.S.msgRate);
+    b.at = now;
+    if (b.tokens >= 1) { b.tokens -= 1; return true; }
+    if (b.over) return false;
+    b.over = true;
+    return 'over';
+  }
+
+  /** the first message past the budget: the socket goes (after load(): a lasting room's member leaves its room) */
+  async overBudget(ws, a, now) {
+    await this.load();
+    console.log(`net: a socket past its message budget (${a?.platform ?? '?'}, ${this.room?.code ?? a?.code ?? '-'}), closed`);
+    this.tallyLater(['net-problem', 'too many messages']);
+    if (this.lasting && a?.kind === 'L') this.lasting.kick(ws, now, 1008, 'too many messages');
+    else { try { ws.close(1008, 'too many messages'); } catch { /* */ } }
+  }
+
+  /** #117/#121: a socket that has not sent its create or join, or a lasting room's member its HELLO, RELAY_HELLO_S
+   * after it connected is closed with 1008. A timer (the object stays awake those seconds; no storage) */
+  armHello(ws) {
+    this.helloTimers.set(ws, setTimeout(() => this.helloDue(ws), this.S.hello));
+  }
+
+  helloDue(ws) {
+    this.helloTimers.delete(ws);
+    let a = null;
+    try { a = ws.deserializeAttachment(); } catch { return; }   // (closed meanwhile)
+    if (!a || a.kind === 'closed') return;
+    if (a.slot === -2) {
+      this.tallyLater(['net-problem', 'no join in time']);
+      try { ws.close(1008, 'no join'); } catch { /* */ }
+    } else if (a.kind === 'L' && !a.hello && this.lasting) {
+      this.tallyLater(['net-problem', 'no hello in time']);
+      this.lasting.kick(ws, Date.now(), 1008, 'no hello');
+    }
+  }
+
+  /** the deadline is met (a classic member, a spectator, a viewer, a member that said HELLO): its timer goes */
+  helloMet(ws, a) {
+    const t = this.helloTimers.get(ws);
+    if (t === undefined) return;
+    if (a && (a.kind === 'V' || (a.kind === 'L' && a.hello) || (!a.kind && a.slot >= -1))) {
+      clearTimeout(t);
+      this.helloTimers.delete(ws);
+    }
   }
 
   async webSocketMessage(ws, raw) {
     let msg;
     const a = ws.deserializeAttachment();
+    const budget = this.withinBudget(ws, a, Date.now());
+    if (budget !== true) return budget === 'over' ? this.overBudget(ws, a, Date.now()) : undefined;
+    this.helloMet(ws, a);
     if (typeof raw !== 'string' && a && a.bin) {   // a binary input line: [frame lo, frame hi, data...]
       const b = new Uint8Array(raw);
       if (b.length < 2) return send(ws, { op: 'error', code: E_PARAM, text: 'bad input' });
@@ -474,6 +574,10 @@ export class NetRoom {
           return this.tally(['net-problem', 'unknown room code']);
         }
         if (got === 'full') return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
+        if (got === 'crowded') {
+          this.tallyLater(['net-problem', 'too many from one address']);
+          return send(ws, { op: 'error', code: E_ROOM, text: 'too many machines from one address' });
+        }
         if (firstGuest) this.tallyLater(['net-rooms', 'joined']);
         return;
       }
@@ -748,6 +852,12 @@ export async function netUpgrade(request, env, ctx) {
   const target = new URL(request.url);
   const to = (c) => { target.searchParams.set('code', c); return room(c).fetch(new Request(target.toString(), request)); };
   if (create) {
+    const { blocked } = await limit(env, { net: clientNet(request, env) }, 'create');
+    if (blocked) {
+      const t = optionalWrite(env) ? env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'too many creates', 1).run().catch(() => {}) : null;
+      if (t) { if (ctx?.waitUntil) ctx.waitUntil(t); else await t; }
+      return refuse(E_ROOM, 'too many rooms');
+    }
     const now = Date.now();
     for (let i = 0; i < 8; i++) {
       code = roomCode();
@@ -783,7 +893,7 @@ export async function netUpgrade(request, env, ctx) {
     if (res.status !== 404) return found(res);
   }
   // neither a room nor a live alias: a failed join (counted already)
-  const tally = env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
+  const tally = !optionalWrite(env) ? null : env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
   if (tally) { if (ctx?.waitUntil) ctx.waitUntil(tally); else await tally; }
   return refuse(E_ROOM, 'room unknown');
 }

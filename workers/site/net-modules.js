@@ -135,7 +135,7 @@ export class GameModule {
     } else if (mark) {
       [s5, s6, s7] = [`REMOVE MACHINE ${room.list.indexOf(mark) + 1}`, 'LEFT OR RIGHT AGAIN - YES', 'UP DOWN OR SPACE - NO'];
     } else {
-      if (r.warned) s5 = 'ROOM CLOSES IN 1 MIN';
+      if (r.warned || room.idleWarned?.(m, now)) s5 = 'ROOM CLOSES IN 1 MIN';   // (a permanent room: its member's own)
       else if (d.away) s5 = 'AWAY - PRESS ANY KEY';
       else if (r.note) s5 = r.note;
       else if (players < 2) s5 = 'WAITING FOR PLAYERS';
