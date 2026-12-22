@@ -57,7 +57,7 @@
 // and a row per match in net_matches (net-rooms.js matchReport: the room code, the machines and the names the
 // players chose, how it ended; no addresses), the last 2000
 
-import { Lasting, lastingRoom, relaySettings, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
+import { Lasting, lastingRoom, relaySettings, takeTallies, fromHex, IDLE_LINE, PONG_LINE, RELAY_ADDR } from './net-rooms.js';
 import { ListRoom, LIST_CODE } from './net-list.js';
 import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
 import { clean as cleanText, permanentBuild, permanentCodes } from './net-modules.js';
@@ -251,8 +251,11 @@ export class NetRoom {
     return !!this.room;
   }
 
-  /** a count that need not hold anything up */
-  tallyLater(...rows) { this.tally(...rows).catch(() => {}); }
+  /** a count that need not hold anything up: a lasting room's waits in its record (net-rooms.js addTally) */
+  tallyLater(...rows) {
+    if (this.lasting && !this.lasting.closed && this.room?.kind === 'lasting') this.lasting.addTally(rows);
+    else this.tally(...rows).catch(() => {});
+  }
 
   /** a desync's report (net-rooms.js desyncReport) as a row of net_desyncs, the last `keep` kept */
   desyncLater(report, now, keep) {
@@ -305,12 +308,12 @@ export class NetRoom {
 
   sockets() { return this.ctx.getWebSockets(); }
 
-  /** Add to the statistics: [metric, key, n]. A count is never worth breaking a game for. */
+  /** Add to the statistics: [metric, key, n, day (default today, UTC)]. A count is never worth breaking a game for. */
   async tally(...rows) {
-    if (!this.env.STATS) return;
-    const day = new Date().toISOString().slice(0, 10);
+    if (!this.env.STATS || !rows.length) return;
+    const today = new Date().toISOString().slice(0, 10);
     try {
-      await this.env.STATS.batch(rows.map(([metric, key, n = 1]) => this.env.STATS.prepare(COUNT).bind(day, metric, String(key), n)));
+      await this.env.STATS.batch(rows.map(([metric, key, n = 1, day = today]) => this.env.STATS.prepare(COUNT).bind(day, metric, String(key), n)));
     } catch (err) { console.error('net stats:', String(err)); }
   }
 
@@ -688,6 +691,8 @@ export class NetRoom {
 
   async destroy() {
     if (this.room?.kind === 'lasting') {     // its registry row goes with it (after any write still on its way)
+      const rows = takeTallies(this.room);   // (a room deleted unseen, its record loaded: its tallies still count)
+      if (rows.length) this.tally(...rows).catch(() => {});
       const reg = this.lasting?.reg;
       if (reg) { reg.remove(); this.lastRegChain = reg.chain; }
       else if (this.env.STATS) await this.env.STATS.prepare('DELETE FROM net_rooms WHERE game = ? AND code = ?').bind(this.room.game, this.room.code).run().catch(() => {});

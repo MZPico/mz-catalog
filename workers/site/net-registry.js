@@ -9,9 +9,11 @@
 //  - a lasting room upserts its row when what the list shows changes (a join or
 //    leave, a player's HELLO, LISTED, the mode, a match starting or ending) and
 //    on any wake when the row is 5 minutes old; never per input or per KEYS.
-//    A burst of BURST writes goes at once, then one per REFILL_MS: a pending
-//    change goes with the next event, or with the room's alarm. The row is
-//    deleted when the room closes;
+//    A change waits COALESCE_MS for the ones right after it (one write for a
+//    join and its HELLO); a burst of BURST writes goes at once, then one per
+//    REFILL_MS (each upsert is 4 rows written: the table and its indexes): a
+//    pending change goes with the next event, or with the room's alarm. The
+//    row is deleted when the room closes;
 //  - a join reads D1 only when its code is no room (the alias lookup); a create
 //    reads one row per random code (is it a live alias?);
 //  - the list room reads the listed rooms of its viewers' builds every
@@ -26,7 +28,9 @@ import { moduleFor, MACHINE_SHORT, SLOTS, PLAYING, KNOWN_GAMES, permanentCodes, 
 
 export const STALE_MS = 11 * 60 * 1000;     // a row not updated for this long is ignored (its room died unseen)
 const REFRESH_MS = 5 * 60 * 1000;           // a room rewrites its row on a wake when it is this old
-const BURST = 6, REFILL_MS = 15 * 1000;     // a room's row writes: a burst at once, then one per REFILL_MS
+const BURST = 4, REFILL_MS = 20 * 1000;     // a room's row writes: a burst at once, then one per REFILL_MS
+const COALESCE_MS = 1000;                   // a change waits this long for the ones that follow it (a join and its
+                                            // HELLO, a match's end and the lobby's next keys): one write for them
 const LIST_LIMIT = 200;                     // rows read by one list query at most
 export const ROOM_CODE = /^[ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/;   // real codes: no I, no O
 
@@ -64,12 +68,15 @@ export class Registry {
     if (!this.db || this.gone) return;
     if (this.aliasLost) f = { ...f, alias: null };
     const sig = JSON.stringify(f);
-    if (sig === this.sig && now - this.at < REFRESH_MS) { this.pendingAt = null; return; }
+    if (sig === this.sig && now - this.at < REFRESH_MS) { this.pendingAt = null; this.waitFrom = null; return; }
+    if (this.waitFrom == null) this.waitFrom = now;   // (memory only: a reload waits afresh, harmlessly)
+    if (now - this.waitFrom < COALESCE_MS) { this.pendingAt = this.waitFrom + COALESCE_MS; return; }
     this.tokens = Math.min(BURST, this.tokens + (now - this.tokenAt) / REFILL_MS);
     this.tokenAt = now;
     if (this.tokens < 1) { this.pendingAt = now + Math.ceil((1 - this.tokens) * REFILL_MS); return; }
     this.tokens -= 1;
     this.pendingAt = null;
+    this.waitFrom = null;
     this.sig = sig;
     this.at = now;
     this.enqueue(async () => {

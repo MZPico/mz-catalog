@@ -70,7 +70,12 @@ const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' has
                                             // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
 const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports
 const STALL_ROWS = 200;                     // net_stalls keeps the last this many reports (stallReport)
-const MATCH_ROWS = 2000;                    // net_matches keeps the last this many matches (matchReport)
+const MATCH_ROWS = 2000;
+// The day's tallies of a lasting room (NetRoom.tallyLater) wait in its record (room.tallies, written with the
+// state changes that make them: a start, a loss, an end) and go to D1 together at most this long after the
+// first of them, and when the room closes: a busy room writes them about once a minute, as a handful of
+// upserts, not one batch per event. They survive an eviction with the record; the numbers are the same.
+const TALLY_FLUSH_MS = 60 * 1000;                    // net_matches keeps the last this many matches (matchReport)
 // A desync's replay record (desyncReplay): every slot's input bytes as the relay passed them on (markers
 // included) for the match's first REPLAY_FRAMES frames, with the seed, the SETUP and the gone events, so that
 // BomberNet's tools/desync_replay.py can run the match offline and say which machine's hash is the right one.
@@ -87,6 +92,13 @@ export function desyncOdd(hs) {
 
 /** a member's mode in a report (a desync's, a stall's): paced, run-ahead or lockstep; d its attachment */
 export const modeOf = (d) => (d?.pace ? 'paced' : RUNAHEAD.has(d?.platform) ? 'run-ahead' : 'lockstep');
+
+/** a lasting room's record's waiting tallies as tally rows [metric, key, n, day], taken out of it */
+export function takeTallies(r) {
+  const rows = Object.entries(r?.tallies ?? {}).map(([k, n]) => { const [day, metric, key] = k.split('\t'); return [metric, key, n, day]; });
+  if (r) { delete r.tallies; delete r.tallyAt; }
+  return rows;
+}
 
 /** a lost member's reason from how its socket closed: 'closed <code>', 'link lost' (an error, no code), 'closed'
  * (the relay's own close: unknown) */
@@ -302,6 +314,7 @@ export class Lasting {
     if (this.closed) return;
     this.tick(now);
     if (this.closed) return;
+    this.flushTallies(now);
     this.reg.sync(rowFields(this), now);
     const reg = this.reg.confirmed;            // (a write that failed is not kept: a reload tries it again)
     if (reg) for (const m of this.list) if (m.d.reg?.[1] !== reg[1]) m.d.reg = reg;
@@ -374,6 +387,7 @@ export class Lasting {
       }
     }
     if (this.reg.pendingAt != null) ds.push(this.reg.pendingAt);   // a registry change waiting for its turn
+    if (this.room.tallyAt != null) ds.push(this.room.tallyAt + TALLY_FLUSH_MS);   // the tallies waiting
     for (const at of this.closing.values()) ds.push(at);           // a removed machine to drop
     for (const at of Object.values(this.room.blocks ?? {})) ds.push(at);   // a removal's block to forget
     if (!ds.length) return null;
@@ -491,6 +505,7 @@ export class Lasting {
     if (r && PLAYING.has(r.state) && r.startedAt && !this.closed) {
       try { this.matchReport(Date.now(), 'nobody left'); } catch (err) { console.error('match report:', err?.stack ?? String(err)); }
     }
+    if (!this.closed) this.flushTallies(Date.now(), true);   // (the record goes with the room)
     this.closed = true;
     this.h.destroy().catch((err) => console.error('lasting room:', String(err)));
   }
@@ -500,6 +515,27 @@ export class Lasting {
     for (const m of this.list) { this.drop(m, -1, 'idle'); this.dead.add(m.ws); }
     this.list = [];
     this.delete();
+  }
+
+  // ---- the tallies ----
+  /** rows [metric, key, n] for metrics_daily, counted on today's (UTC) day, kept in the room's record */
+  addTally(rows, now = Date.now()) {
+    const r = this.room;
+    if (!r) return;
+    const day = new Date(now).toISOString().slice(0, 10), t = r.tallies ?? (r.tallies = {});
+    for (const [metric, key, n = 1] of rows) {
+      const k = `${day}\t${metric}\t${key}`;
+      t[k] = (t[k] ?? 0) + n;
+    }
+    if (r.tallyAt == null) r.tallyAt = now;
+  }
+
+  /** the tallies waiting, to D1 when the first is TALLY_FLUSH_MS old (or force: the room closes) */
+  flushTallies(now, force = false) {
+    const r = this.room;
+    if (!r?.tallies || r.tallyAt == null || (!force && now - r.tallyAt < TALLY_FLUSH_MS)) return;
+    const rows = takeTallies(r);
+    if (rows.length) this.h.tally(...rows).catch(() => {});
   }
 
   // ---- messages ----
