@@ -213,7 +213,7 @@ export function listRow(module, r) {
 
 /** GET /net/rooms?game=<id>: the open rooms, for a web page (the title page's list); cached for 10 s per
  * colo. Only the games with a module (KNOWN_GAMES): another id would be a fresh D1 query past the cache.
- * Robots (`bot`: index.js asks metrics.js's isBot) get an empty list without a query (as /api/stats); never indexed (and /net/ is in robots.txt). */
+ * Robots (`bot`: net-worker.js asks net-shared.js's isBot) get an empty list without a query (as /api/stats); never indexed (and /net/ is in robots.txt). */
 export async function netRooms(request, env, ctx, bot = false) {
   const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'X-Robots-Tag': 'noindex' };
   if (request.method !== 'GET') return new Response('{"error":"GET only"}', { status: 405, headers });
@@ -272,10 +272,10 @@ export function netOf(ip) {
   return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
 }
 
-/** An address's key (clientNet's form: IPv4, or an IPv6 /64): an HMAC-SHA-256 keyed with the site's secret
+/** An address's key (clientNet's form: IPv4, or an IPv6 /64): an HMAC-SHA-256 keyed with the relay Worker's secret
  * STATS_SALT, cut to 128 bits, so that it cannot be turned back into the address by trying them all. null
  * without the secret: then nothing is stored and nothing is blocked (fail safe). Computed only in the
- * site Worker's Durable Objects (the limiter, a room), whose env is the same for mzpico.com/net and the
+ * relay Worker's Durable Objects (the limiter, a room), whose env is the same for mzpico.com/net and the
  * api.mzpico.com shim: the failed-join count and a removal's block use the same key. */
 export async function netKey(net, env) {
   const salt = env?.STATS_SALT;

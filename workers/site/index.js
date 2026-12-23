@@ -7,6 +7,7 @@
 //   POST /api/play  {slug}
 //   POST /api/hit, GET /api/metrics      the monitor, see metrics.js
 //   GET  /api/net/matches                the relay's match records, see metrics.js
+//   /net, /net/rooms                     handed to the relay's own Worker (service binding RELAY)
 //
 // There are no accounts and no cookies. A visitor who rates is a random id kept
 // in their own localStorage (made on the first vote, sent in a header rather
@@ -19,8 +20,6 @@
 // takes at most VOTES_PER_IP votes from one network, and play counts are keyed
 // on the network alone.
 import { hit, metricsApi, matchesApi, reportNow, collectNow, countPlay, daily, weekly, isBot } from './metrics.js';
-import { netUpgrade } from './net.js';
-import { netRooms } from './net-registry.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -199,13 +198,14 @@ async function play(env, request, url) {
   return json({ ok: true });
 }
 
-export { NetRoom } from './net.js';
-
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === '/net') return netUpgrade(request, env, ctx);   // multiplayer relay (Durable Object)
-    if (url.pathname === '/net/rooms') return netRooms(request, env, ctx, isBot(request));   // the relay's open rooms (registry)
+    // The multiplayer relay is a Worker of its own (net-worker.js, BomberNet #115), so that a deploy of the
+    // site never drops a match: its two paths go there unchanged, WebSocket upgrades included.
+    if (url.pathname === '/net' || url.pathname === '/net/rooms') {
+      return env.RELAY ? env.RELAY.fetch(request) : new Response('relay not bound', { status: 503 });
+    }
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     // Our own pages always send a User-Agent. Requests to /api/* without one are
     // scanners; answering here keeps them out of the database, the counters and the

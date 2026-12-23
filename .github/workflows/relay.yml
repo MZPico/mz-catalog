@@ -1,0 +1,58 @@
+# The relay Worker against BomberNet's relay tests (BomberNet #116): the relay under `wrangler dev` with the
+# test settings (scripts/relay-test-dev.sh), BomberNet's relay/test_relay.py and relay/test_rooms.py against
+# ws://127.0.0.1:8787/net (about 4 minutes). Here and not in BomberNet: the code under test, and the deploy it
+# gates, are this repo's; BomberNet's own CI keeps testing relay/relay.py. The tests come from BomberNet's main
+# (or the ref given to a manual run), so a protocol test added there for relay.py fails here until the Worker
+# follows: the nightly run catches that without a push here. scripts/deploy-relay.mjs refuses a commit whose
+# run failed.
+name: relay
+
+on:
+  push:
+    branches: [staging, main]
+    paths:
+      - 'workers/site/net*'
+      - 'workers/site/schema.sql'
+      - 'wrangler.relay.jsonc'
+      - 'wrangler.relay.staging.jsonc'
+      - 'scripts/relay-test*.sh'
+      - '.github/workflows/relay.yml'
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      bombernet_ref:
+        description: BomberNet ref whose relay tests to run
+        default: main
+
+jobs:
+  relay-tests:
+    name: relay tests (BomberNet's, against the Worker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: MZPico/BomberNet
+          ref: ${{ inputs.bombernet_ref || 'main' }}
+          path: bombernet
+          sparse-checkout: relay
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: wrangler and the tests' Python packages
+        run: |
+          npx --yes wrangler@4.177.0 --version
+          python -m pip install -q -r bombernet/relay/requirements.txt   # (test_rooms.py imports relay.py for a few in-process checks)
+      - name: the relay tests
+        env:
+          RELAY_DEV_LOG: ${{ runner.temp }}/relay-dev.log
+          MZ_CATALOG: ${{ github.workspace }}
+        run: sh scripts/relay-test.sh bombernet python
+      - name: the Worker's log
+        if: failure()
+        run: tail -200 "${{ runner.temp }}/relay-dev.log" || true

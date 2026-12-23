@@ -592,6 +592,57 @@ assets and screenshots, CORS for `manifest.json` and files) come from
 `site/public/_headers`. Never reference the `*.pages.dev` host anywhere —
 links, config and the manifest use the custom domain or relative paths.
 
+### The relay (multiplayer)
+
+The multiplayer relay (BomberNet's lobbies and matches: `/net`, `/net/rooms`) is
+a Worker of its own, so that publishing the site never ends a match: a deploy
+restarts the Durable Objects of the script deployed, and every socket in them
+drops.
+
+| Worker | config | what it is |
+|---|---|---|
+| `mz-catalog` / `mz-catalog-staging` | `wrangler.jsonc` / `wrangler.staging.jsonc` | the site, `/api/*`, the crons (including the relay's registry clean-up) |
+| `mz-relay` / `mz-relay-staging` | `wrangler.relay.jsonc` / `wrangler.relay.staging.jsonc` | the rooms (Durable Object `NetRoom`), `workers/site/net-worker.js` |
+| `mzpico-api-shim` | `workers/api-shim/wrangler.jsonc` | api.mzpico.com (production only) |
+
+The relay has no address of its own: the site Worker and the api-shim hand
+`/net` and `/net/rooms` to it unchanged through a service binding (`RELAY`),
+so mzpico.com/net, staging.mzpico.com/net and ws://api.mzpico.com/net stay as
+they were. Both relays write to their site's D1 database (`STATS`: the room
+registry, the relay's counters and match records).
+
+The relay's code is exactly the files `workers/site/net*` (`net-worker.js` its
+entry; `net-shared.js` holds the two helpers the site's `metrics.js` shares).
+**Deploy the relay only when those files or `wrangler.relay*.jsonc` changed**,
+and never while people play:
+
+```
+npm run deploy:relay:staging   # mz-relay-staging
+npm run deploy:relay           # mz-relay (production)
+```
+
+Both read the host's `/net/rooms` first and refuse while any room has players
+(`-- --force` deploys anyway), and record the commit as the deploy's message
+(`npx wrangler deployments list -c wrangler.relay.jsonc`), so
+`git diff <that commit> -- workers/site/net* wrangler.relay*` tells whether a
+relay deploy is due. `npm run deploy:staging` (and production's
+`npx wrangler deploy`) deploy the site alone. Always deploy the relay with its
+config's own vars; test settings belong under `wrangler dev`.
+
+Secrets of the relay Workers (`npx wrangler secret put NAME -c <config>`), both
+optional for the game: `STATS_SALT` (the key of the failed-join limit's address
+hashes; any random value of its own; without it nothing is limited) and
+`CF_ANALYTICS_TOKEN` (Account Analytics: Read; the daily D1 write budget;
+without it the relay's optional writes never stop). Workers Logs are on for
+`mz-relay-staging` only.
+
+**Tests:** `.github/workflows/relay.yml` runs BomberNet's `relay/test_relay.py`
+and `relay/test_rooms.py` against the relay under `wrangler dev` with the test
+settings, on every push that changes relay files and nightly (BomberNet's tests
+move on). Locally: `sh scripts/relay-test.sh <BomberNet checkout> [python]`, or
+`npm run dev:relay:test -- <BomberNet checkout>` to keep the relay running on
+127.0.0.1:8787 and run the tests by hand.
+
 ## Legal and takedown
 
 The files here are preserved for archival, educational and emulation

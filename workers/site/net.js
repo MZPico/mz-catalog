@@ -61,7 +61,7 @@ import { Lasting, lastingRoom, relaySettings, takeTallies, UP_BYE, fromHex, IDLE
 import { ListRoom, LIST_CODE } from './net-list.js';
 import { aliasCode, claimAlias, clientNet, limitKey, netKey, ROOM_CODE } from './net-registry.js';
 import { clean as cleanText, permanentBuild, permanentCodes } from './net-modules.js';
-import { accountGraphql } from './metrics.js';
+import { accountGraphql } from './net-shared.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const ROOM_TTL_MS = 10 * 60 * 1000;   // idle rooms only; a room with no sockets is dropped at once
@@ -893,7 +893,7 @@ export async function netUpgrade(request, env, ctx) {
   // past the failed-join limit every join is refused before any lookup: the same answer for any code.
   // Else the join counts at once, provisionally, and is taken back when it finds a room (in the
   // background), so that parallel joins cannot all pass the check before any of them is counted
-  const who = { net: clientNet(request, env) };   // (hashed in the limiter, with the site's own secret)
+  const who = { net: clientNet(request, env) };   // (hashed in the limiter, with the relay Worker's own secret)
   const { blocked, t } = await limit(env, who, 'begin');
   if (blocked) return refuse(E_ROOM, 'too many unknown codes');
   const found = (r) => {

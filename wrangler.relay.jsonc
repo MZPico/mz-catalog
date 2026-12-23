@@ -1,0 +1,44 @@
+// The production relay: `npm run deploy:relay` (only when the relay changes: the files workers/site/net*
+// and this file; never with the site's git-connected build, which deploys wrangler.jsonc alone). Its own
+// Worker since BomberNet #115, so that a deploy of the site no longer drops the rooms' sockets; a deploy
+// of this one still does: check https://mzpico.com/net/rooms first (the deploy script does, see
+// scripts/deploy-relay.mjs).
+//
+// No route and no workers.dev address: mzpico.com/net and /net/rooms reach it through the site Worker's
+// service binding RELAY (wrangler.jsonc), api.mzpico.com/net through the api-shim's
+// (workers/api-shim/wrangler.jsonc), so a card and a browser meet in the same room. Staging's twin is
+// wrangler.relay.staging.jsonc (mz-relay-staging).
+//
+// Secrets (`npx wrangler secret put NAME -c wrangler.relay.jsonc`), both optional for the game:
+//   STATS_SALT          the key of the addresses' hashes in the failed-join limit and a removal's block
+//                       (net-registry.js netKey; kept in the rooms' own state only, never in D1: any random value of
+//                       its own). Without it nothing is counted and nothing is blocked (fail safe).
+//   CF_ANALYTICS_TOKEN  Account Analytics: Read; the daily D1 write budget (net.js optionalWrite). Without it
+//                       the optional writes (tallies, desync/stall/match rows) never stop (fail open).
+{
+  "name": "mz-relay",
+  "main": "workers/site/net-worker.js",
+  "compatibility_date": "2026-08-31",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "ACCOUNT_ID": "cb521dfb8d63aebf3bebee969ad5df6d",
+    // the only build the permanent rooms PLAY and CZSK take: BomberNet's BUILD_ID (0x0800). Bump it with each
+    // release, together with titles/bombernet/meta.yaml's rooms.build (net-modules.js permanentBuild)
+    "RELAY_PERMANENT_BUILD": "2049" },
+  // One Durable Object per room, SQLite-backed (the only kind on the free plan).
+  // Lasting rooms' time limits are optional vars (workers/site/net-rooms.js, relaySettings):
+  // RELAY_GONE_S 6, RELAY_END_S 10, RELAY_STALL_S 60, RELAY_SILENT_S 30, RELAY_IDLE_S 600,
+  // RELAY_COUNTDOWN_S 4 when unset. Only tests shorten them, under `wrangler dev` (npm run dev:relay:test),
+  // never on a deployed relay.
+  "durable_objects": { "bindings": [{ "name": "NET_ROOM", "class_name": "NetRoom" }] },
+  "migrations": [{ "tag": "v1-netroom", "new_sqlite_classes": ["NetRoom"] }],
+  // The registry (net_rooms) and the relay's counters and records, in the site's database
+  // (workers/site/schema.sql); its crons (the clean-up of net_rooms) stay in the site Worker.
+  "d1_databases": [
+    {
+      "binding": "STATS",
+      "database_name": "mz-catalog-stats",
+      "database_id": "cf01df15-0caf-4981-a0b4-92f447d266a5"
+    }
+  ]
+}

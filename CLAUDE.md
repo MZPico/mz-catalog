@@ -50,4 +50,11 @@ web (optional: true = shown on the site; absent = API-only).
   HTTP (DNS-only to Oracle today; a config rule exempts it from the
   zone's Always Use HTTPS for the future shim).
 
+- The multiplayer relay is its own Worker (mz-relay, mz-relay-staging:
+  wrangler.relay*.jsonc; its code is exactly workers/site/net*). A relay
+  deploy drops every room's sockets: deploy it only when relay files
+  changed (`npm run deploy:relay:staging`, which checks /net/rooms for
+  players first), never with test vars. Site deploys don't touch it.
+  See README, "The relay".
+
 See ROADMAP.md for phases.

@@ -57,8 +57,8 @@ async function checkTitle(slug) {
     else if (parseInt(m[1], 16) !== meta.rooms.build) {
       fail(slug, `rooms.build is ${meta.rooms.build}, but the browser build at ${meta.play} is 0x${m[1]} (${parseInt(m[1], 16)})`);
     }
-    // ... and the permanent rooms' build in both Workers' vars (RELAY_PERMANENT_BUILD), bumped with it
-    for (const cfg of ['wrangler.jsonc', 'wrangler.staging.jsonc']) {
+    // ... and the permanent rooms' build in both relay Workers' vars (RELAY_PERMANENT_BUILD), bumped with it
+    for (const cfg of ['wrangler.relay.jsonc', 'wrangler.relay.staging.jsonc']) {
       const text = await readFile(path.join(TITLES_DIR, '..', cfg), 'utf8').catch(() => '');
       const v = text.match(/"RELAY_PERMANENT_BUILD"\s*:\s*"(\d+)"/);
       if (!v) warn(slug, `${cfg}: no RELAY_PERMANENT_BUILD (the permanent rooms take the code's default)`);
