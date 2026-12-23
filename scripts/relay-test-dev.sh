@@ -28,12 +28,9 @@ ns = {"__builtins__": {"str": str}}
 exec(compile(ast.Module(body=want, type_ignores=[]), sys.argv[1], "exec"), ns)
 if "SETTINGS" not in ns:
     sys.exit("no SETTINGS in " + sys.argv[1])
-# the Worker's own #117 limits that relay.py lacks, out of the way (unless SETTINGS says otherwise): the
-# tests create far more than RELAY_CREATES (10) rooms from one address in RELAY_CREATE_WINDOW_S, and
-# t_paced sends 900 inputs at once, past RELAY_MSG_BURST (600: closed 1008 "too many messages")
-settings = {"RELAY_CREATES": "100000", "RELAY_MSG_RATE": "100000", "RELAY_MSG_BURST": "100000", **ns["SETTINGS"]}
-# STATS_SALT: a secret when deployed; here a test value, without which the limiter and the removal
-# block key nothing (net-registry.js netKey) and t_join_limit, t_remove... cannot pass
+settings = dict(ns["SETTINGS"])   # (the #117 limits too: RELAY_CREATES, RELAY_MSG_BURST, ... are in it)
+# STATS_SALT: a secret when deployed; here a test value, without which the limiter and a removal's
+# block key nothing (net-registry.js netKey): t_join_limit, t_remove and the like could not pass
 settings.update(RELAY_TEST_EVICT="1", RELAY_TEST_XFF="1", STATS_SALT="relay-test")
 print(" ".join(f"--var {k}:{v}" for k, v in settings.items()))
 PY
