@@ -171,7 +171,7 @@ export function relaySettings(env) {
     // measured through a proxy, 2026-12-23); creates per address, RELAY_CREATES in RELAY_CREATE_WINDOW_S; a
     // socket's create or join, and a lasting room member's HELLO, within RELAY_HELLO_S
     msgRate: n('RELAY_MSG_RATE', 60), msgBurst: n('RELAY_MSG_BURST', 600),
-    creates: n('RELAY_CREATES', 10), createWindow: s('RELAY_CREATE_WINDOW_S', 600), hello: s('RELAY_HELLO_S', 10),
+    creates: n('RELAY_CREATES', 30), createWindow: s('RELAY_CREATE_WINDOW_S', 600), hello: s('RELAY_HELLO_S', 10),
     // #118: ... with one member the sole slowest for RELAY_SLOW_S: it is lost (as a stall, 'slow')
     slow: s('RELAY_SLOW_S', 20),
     frameEnd: n('RELAY_FRAME_END', FRAME_END),   // (tests only: a lower limit)
