@@ -350,11 +350,12 @@ async function collectCloudflare(env, day) {
 // Cloudflare documents the 20:1 for billing only ("does not affect metrics"); that the Free plan's 100,000 counts
 // so is not established. Until it is, the raw count (each incoming message one) is shown and warned on too.
 export const FREE_LIMITS = {
-  'workers-requests': 100000, 'do-requests': 100000, 'do-invocations': 100000, 'do-gb-s': 13000, 'do-rows-read': 5000000, 'do-rows-written': 100000,
+  'workers-requests': 100000, 'workers-requests-all': 100000, 'do-requests': 100000, 'do-invocations': 100000, 'do-gb-s': 13000, 'do-rows-read': 5000000, 'do-rows-written': 100000,
   'd1-rows-read': 5000000, 'd1-rows-written': 100000,
 };
 export const USAGE_NAMES = {
-  'workers-requests': 'Workers requests', 'do-requests': 'Durable Object requests (WebSocket messages 20:1, as billed)',
+  'workers-requests': 'Workers requests (a call through a service binding once, as billed)',
+  'workers-requests-all': 'Workers requests, every script\'s invocations (if the Free plan counts a binding call twice)', 'do-requests': 'Durable Object requests (WebSocket messages 20:1, as billed)',
   'do-invocations': 'Durable Object requests, each WebSocket message one (if the Free plan counts so)', 'do-gb-s': 'Durable Object duration (GB-s)',
   'do-rows-read': 'Durable Object rows read', 'do-rows-written': 'Durable Object rows written',
   'd1-rows-read': 'D1 rows read', 'd1-rows-written': 'D1 rows written',
@@ -374,7 +375,14 @@ export async function collectUsage(env, day) {
     d1: d1AnalyticsAdaptiveGroups(limit:100, ${f}) { sum { rowsRead rowsWritten } dimensions { databaseId } }
   } } }`);
   const out = new Map(), add = (k, v) => out.set(k, (out.get(k) ?? 0) + v);
-  for (const { sum, dimensions: { scriptName } } of a.w ?? []) { add('workers-requests', sum.requests); add(`workers-requests|${scriptName}`, sum.requests); }
+  // The relay Workers (mz-relay, mz-relay-staging) have no route: each of their invocations is a site's or the
+  // shim's request handed on through a service binding, counted already at the caller. Cloudflare bills such a
+  // call as one request; whether the Free plan's 100,000 counts it once is not documented, so the total of
+  // every script's invocations is kept too (workers-requests-all, the worst case), and each script's own.
+  for (const { sum, dimensions: { scriptName } } of a.w ?? []) {
+    if (!/^mz-relay(-|$)/.test(scriptName)) add('workers-requests', sum.requests);
+    add('workers-requests-all', sum.requests); add(`workers-requests|${scriptName}`, sum.requests);
+  }
   for (const { sum, dimensions: { scriptName, type } } of a.doi ?? []) {
     const billed = type === 'hibernation' ? sum.requests / 20 : sum.requests;
     if (type === 'hibernation') add('do-ws-messages', sum.requests);

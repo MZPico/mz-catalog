@@ -268,7 +268,8 @@ import '../styles/global.css';
         if (!hourly) document.getElementById('c-bots').append(barChart(cur, BOT_CLASSES.map(([cls, name, color]) => ({ name, color, values: perDay('bot', (k) => k.split('|')[0] === cls) }))));
       }
 
-      const LIMITS = { 'workers-requests': ['Workers requests', 100000], 'do-requests': ['Durable Object requests, WebSocket messages 20:1 (as billed)', 100000],
+      const LIMITS = { 'workers-requests': ['Workers requests, a call through a service binding once (as billed)', 100000],
+        'workers-requests-all': ['Workers requests, every script\'s (the relay\'s calls twice: the worst case)', 100000], 'do-requests': ['Durable Object requests, WebSocket messages 20:1 (as billed)', 100000],
         'do-invocations': ['Durable Object requests, each message one (if the Free plan counts so)', 100000],
         'do-gb-s': ['Durable Object duration, GB-s', 13000], 'do-rows-written': ['Durable Object rows written', 100000],
         'do-rows-read': ['Durable Object rows read', 5000000], 'd1-rows-written': ['D1 rows written', 100000], 'd1-rows-read': ['D1 rows read', 5000000] };
@@ -289,7 +290,11 @@ import '../styles/global.css';
         const err = rows.some(([, , k]) => k === 'error');
         el.innerHTML = `<table class="rank"><tr><td></td><td class="n cls">last 7 days</td><td></td><td class="n cls">last 30 days</td><td></td></tr>`
           + Object.entries(LIMITS).map(([k, [name, lim]]) => `<tr><td>${esc(name)} <span class="cls">of ${fmt(lim)} a day</span></td>${cell(peak(last(7), k), lim)}${cell(peak(last(30), k), lim)}</tr>`).join('')
-          + `</table>${err ? '<p class="meta">A night failed to copy the usage: the analytics token needs Account &gt; Account Analytics &gt; Read.</p>' : ''}`;
+          + `</table>`
+          // each Worker's own invocations on the latest day collected (the relay's are the sites' and the shim's /net)
+          + (() => { const day = rows.reduce((d, [x]) => (x > d ? x : d), ''); const per = rows.filter(([x, , k]) => x === day && k.startsWith('workers-requests|'));
+            return per.length ? `<p class="meta">Workers requests per script, ${esc(day)}: ${per.map(([, , k, v]) => `${esc(k.slice(17))} ${fmt(v)}`).join(', ')}</p>` : ''; })()
+          + `${err ? '<p class="meta">A night failed to copy the usage: the analytics token needs Account &gt; Account Analytics &gt; Read.</p>' : ''}`;
       }
 
       const MODES = { 0: 'co-op', 1: 'deathmatch' };

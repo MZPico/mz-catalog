@@ -12,7 +12,7 @@
 set -eu
 BN=${1:?usage: relay-test-dev.sh <BomberNet checkout> [port]}
 PORT=${2:-8787}
-WRANGLER=${WRANGLER:-npx --yes wrangler@4.177.0}
+WRANGLER=${WRANGLER:-npx wrangler}   # (the repo's own, pinned in devDependencies: npm ci first)
 cd "$(dirname "$0")/.."
 STATE=$(mktemp -d)
 trap 'rm -rf "$STATE"' EXIT

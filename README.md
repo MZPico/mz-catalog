@@ -221,8 +221,9 @@ npm run deploy:staging     # builds with MZ_STAGING=1 and deploys wrangler.stagi
 
 Staging builds carry a `STAGING` badge in the header, a `noindex` meta tag,
 an `X-Robots-Tag: noindex, nofollow` response header and a `Disallow: /`
-`robots.txt`, so they never reach search results. Production is untouched by this: it keeps deploying
-from `main` through the git-connected build, without `MZ_STAGING`.
+`robots.txt`, so they never reach search results. Production is untouched by this: the site deploys
+from `main` through the git-connected Workers Build (every push to `main`), without `MZ_STAGING`. That
+build deploys the site Worker alone; the relay and the api-shim are deployed by hand (see "The relay").
 Devices are unaffected too — the api.mzpico.com shim reads from
 `https://mzpico.com`.
 
@@ -578,7 +579,9 @@ from production) and try it locally against staging first:
 
 ## Deployment
 
-Cloudflare Workers (static assets) via the git-connected build:
+The site: Cloudflare Workers (static assets) via the git-connected Workers Build, which
+deploys `mz-catalog` on every push to `main` (the relay's Worker and the api-shim are deployed
+by hand: "The relay" below):
 
 | setting | value |
 |---|---|
@@ -605,8 +608,9 @@ drops.
 | `mz-relay` / `mz-relay-staging` | `wrangler.relay.jsonc` / `wrangler.relay.staging.jsonc` | the rooms (Durable Object `NetRoom`), `workers/site/net-worker.js` |
 | `mzpico-api-shim` | `workers/api-shim/wrangler.jsonc` | api.mzpico.com (production only) |
 
-The relay has no address of its own: the site Worker and the api-shim hand
-`/net` and `/net/rooms` to it unchanged through a service binding (`RELAY`),
+The relay has no address of its own: the site Worker hands `/net` and
+`/net/rooms`, and the api-shim `/net`, to it unchanged through a service
+binding (`RELAY`),
 so mzpico.com/net, staging.mzpico.com/net and ws://api.mzpico.com/net stay as
 they were. Both relays write to their site's D1 database (`STATS`: the room
 registry, the relay's counters and match records).
@@ -621,8 +625,12 @@ npm run deploy:relay:staging   # mz-relay-staging
 npm run deploy:relay           # mz-relay (production)
 ```
 
-Both read the host's `/net/rooms` first and refuse while any room has players
-(`-- --force` deploys anyway), and record the commit as the deploy's message
+Both (`scripts/deploy-relay.mjs`) refuse on another branch than `staging` /
+`main`, with uncommitted changes, unless the relay tests' latest push run on
+the last commit that changed the relay passed, and while the host's
+`/net/rooms` lists players or cannot be read. `-- --no-rooms-check` skips the
+rooms check only; `-- --force` skips the branch, tree and CI checks. They
+record the commit as the deploy's message
 (`npx wrangler deployments list -c wrangler.relay.jsonc`), so
 `git diff <that commit> -- workers/site/net* wrangler.relay*` tells whether a
 relay deploy is due. `npm run deploy:staging` (and production's
@@ -634,12 +642,41 @@ optional for the game: `STATS_SALT` (the key of the failed-join limit's address
 hashes; any random value of its own; without it nothing is limited) and
 `CF_ANALYTICS_TOKEN` (Account Analytics: Read; the daily D1 write budget;
 without it the relay's optional writes never stop). Workers Logs are on for
-`mz-relay-staging` only.
+`mz-relay-staging` only. A `secret put` publishes a new version: the rooms
+restart, so set them while nobody plays.
+
+**Moving production to the relay's own Worker** (once, with the release that
+brings it; staging was moved on 2026-12-23). In this order, with nobody playing:
+
+1. The D1 tables the relay needs on the production database (`schema.sql`:
+   `net_rooms`, `net_desyncs`, `net_stalls`, `net_matches`, each "added after"
+   statement by itself).
+2. `npm run deploy:relay -- --no-rooms-check` on `main`'s future commit (the
+   staging commit about to become `main`; the branch check wants `main`, so
+   either check out a local `main` fast-forwarded to it without pushing, or add
+   `--force`). `mzpico.com/net/rooms` answers 404 until the site has the
+   binding, and the new Worker has no rooms.
+3. The relay's secrets: `openssl rand -hex 32 | npx wrangler secret put
+   STATS_SALT -c wrangler.relay.jsonc` and `npx wrangler secret put
+   CF_ANALYTICS_TOKEN -c wrangler.relay.jsonc`.
+4. `npm run deploy:shim`: api.mzpico.com/net goes to `mz-relay`.
+5. Only then push `main` (the fast-forward to `staging`): the Workers Build
+   deploys the site, whose binding `RELAY` and migration `v2-relay-moved`
+   (deleting the old `NetRoom` namespace) need both steps before: a service
+   binding cannot be deployed before its Worker exists, and a namespace cannot
+   be deleted while another Worker (the shim, until step 4) binds it.
+   Steps 4 and 5 back to back: in between, cards and browsers are in
+   different relays. The rooms open on the old relay end once.
+6. Check `https://mzpico.com/net/rooms` (with a browser User-Agent: PLAY and
+   CZSK at the release's build), a card on ws://api.mzpico.com/net, and the
+   browser game on wss://mzpico.com/net.
 
 **Tests:** `.github/workflows/relay.yml` runs BomberNet's `relay/test_relay.py`
 and `relay/test_rooms.py` against the relay under `wrangler dev` with the test
-settings, on every push that changes relay files and nightly (BomberNet's tests
-move on). Locally: `sh scripts/relay-test.sh <BomberNet checkout> [python]`, or
+settings, on every push that changes relay files, and nightly for both
+`staging` and `main` (BomberNet's tests move on; GitHub runs a schedule from
+the default branch's copy of the workflow only, so the nightly starts once
+`main` has `relay.yml`). Locally: `sh scripts/relay-test.sh <BomberNet checkout> [python]`, or
 `npm run dev:relay:test -- <BomberNet checkout>` to keep the relay running on
 127.0.0.1:8787 and run the tests by hand.
 

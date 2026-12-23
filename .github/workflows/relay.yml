@@ -1,10 +1,14 @@
 # The relay Worker against BomberNet's relay tests (BomberNet #116): the relay under `wrangler dev` with the
 # test settings (scripts/relay-test-dev.sh), BomberNet's relay/test_relay.py and relay/test_rooms.py against
-# ws://127.0.0.1:8787/net (about 4 minutes). Here and not in BomberNet: the code under test, and the deploy it
+# ws://127.0.0.1:8787/net (about 8 minutes). Here and not in BomberNet: the code under test, and the deploy it
 # gates, are this repo's; BomberNet's own CI keeps testing relay/relay.py. The tests come from BomberNet's main
 # (or the ref given to a manual run), so a protocol test added there for relay.py fails here until the Worker
-# follows: the nightly run catches that without a push here. scripts/deploy-relay.mjs refuses a commit whose
-# run failed.
+# follows.
+#   push       the commit pushed (staging or main), when it changes the relay: scripts/deploy-relay.mjs deploys
+#              only a relay whose last relay commit's latest push run passed
+#   schedule   nightly, both branches' relay (staging and main) against BomberNet's main. GitHub runs scheduled
+#              workflows from the default branch's copy of this file only: nothing runs nightly until main has it
+#   dispatch   by hand (Actions > relay > Run workflow), on the branch chosen, with any BomberNet ref
 name: relay
 
 on:
@@ -16,6 +20,7 @@ on:
       - 'wrangler.relay.jsonc'
       - 'wrangler.relay.staging.jsonc'
       - 'scripts/relay-test*.sh'
+      - 'package-lock.json'                 # (the pinned wrangler)
       - '.github/workflows/relay.yml'
   schedule:
     - cron: '41 4 * * *'
@@ -27,11 +32,17 @@ on:
 
 jobs:
   relay-tests:
-    name: relay tests (BomberNet's, against the Worker)
+    name: relay tests (BomberNet's, against the Worker ${{ matrix.ref }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(github.event_name == 'schedule' && '["staging","main"]' || format('["{0}"]', github.sha)) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
       - uses: actions/checkout@v4
         with:
           repository: MZPico/BomberNet
@@ -41,12 +52,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+          cache: npm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: wrangler and the tests' Python packages
+      - name: wrangler (pinned in devDependencies) and the tests' Python packages
         run: |
-          npx --yes wrangler@4.177.0 --version
+          npm ci
+          npx wrangler --version
           python -m pip install -q -r bombernet/relay/requirements.txt   # (test_rooms.py imports relay.py for a few in-process checks)
       - name: the relay tests
         env:
