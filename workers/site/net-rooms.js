@@ -70,7 +70,7 @@ const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' has
                                             // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
 const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports
 const STALL_ROWS = 200;                     // net_stalls keeps the last this many reports (stallReport)
-const MATCH_ROWS = 2000;
+const MATCH_ROWS = 2000;                    // net_matches keeps the last this many matches (matchReport)
 // The day's tallies of a lasting room (NetRoom.tallyLater) wait in its record (room.tallies, written with the
 // state changes that make them: a start, a loss, an end) and go to D1 together at most this long after the
 // first of them, and when the room closes: a busy room writes them about once a minute, as a handful of
@@ -80,7 +80,7 @@ const TALLY_FLUSH_MS = 60 * 1000;
 // frame reaches FRAME_END (about 65 minutes at 60 ms) is ended by the relay, void (it has no END to score)
 const FRAME_END = 65400;
 const FRAME_MS = 60;                        // a step's time on the real machines (the pace, for the slow rule)
-const SLOW_PACE = 0.25;                     // #118: the match running below this share of the pace ...                    // net_matches keeps the last this many matches (matchReport)
+const SLOW_PACE = 0.25;                     // #118: the low member moving below this share of the pace ...
 // A desync's replay record (desyncReplay): every slot's input bytes as the relay passed them on (markers
 // included) for the match's first REPLAY_FRAMES frames, with the seed, the SETUP and the gone events, so that
 // BomberNet's tools/desync_replay.py can run the match offline and say which machine's hash is the right one.

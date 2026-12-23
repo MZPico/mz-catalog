@@ -127,13 +127,16 @@ async function d1RowsToday(env, day) {
 }
 
 /** may an optional D1 write go now (see D1_CHECK_MS)? */
-export function optionalWrite(env, now = Date.now()) {
+export function optionalWrite(env, now = Date.now(), ctx = null) {
   const day = new Date(now).toISOString().slice(0, 10), budget = Number(env?.RELAY_D1_BUDGET) || 80000;
   if (env?.RELAY_TEST_EVICT === '1' && env.RELAY_TEST_D1_ROWS) return Number(env.RELAY_TEST_D1_ROWS) < budget;   // (tests)
   if (env?.CF_ANALYTICS_TOKEN && env.ACCOUNT_ID && !d1Usage.pending && now - d1Usage.at >= D1_CHECK_MS) {
     d1Usage.at = now;
     d1Usage.pending = d1RowsToday(env, day).then((rows) => { d1Usage.day = day; d1Usage.rows = rows; })
       .catch((err) => console.error('net d1 budget:', String(err))).finally(() => { d1Usage.pending = null; });
+    // (in a Durable Object the promise runs on with the object; in the front Worker it needs waitUntil, and
+    // without one it may be cut short: then the figure is asked again next time, and nothing stops meanwhile)
+    ctx?.waitUntil?.(d1Usage.pending);
   }
   const over = d1Usage.day === day && d1Usage.rows >= budget;
   if (over && d1Usage.off !== day) { d1Usage.off = day; console.log(`net d1 budget: ${d1Usage.rows} rows written today, optional writes off`); }
@@ -200,6 +203,11 @@ export class NetRoom {
     await this.loadLimits();
     const now = Date.now();
     this.sweepLimits(now);
+    if (op === 'uncreate') {                   // a create the relay itself refused (no free code): not counted
+      const c = this.creates.get(key);
+      if (c?.length) c.pop();
+      return Response.json({ blocked: false, t: null });
+    }
     if (op === 'create') {                     // #117: creates per address, RELAY_CREATES in RELAY_CREATE_WINDOW_S
       const c = (this.creates.get(key) ?? []).filter((x) => x > now - S.createWindow);   // (memory only: a soft limit)
       const over = c.length >= S.creates;
@@ -858,7 +866,7 @@ export async function netUpgrade(request, env, ctx) {
   if (create) {
     const { blocked } = await limit(env, { net: clientNet(request, env) }, 'create');
     if (blocked) {
-      const t = optionalWrite(env) ? env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'too many creates', 1).run().catch(() => {}) : null;
+      const t = optionalWrite(env, Date.now(), ctx) ? env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'too many creates', 1).run().catch(() => {}) : null;
       if (t) { if (ctx?.waitUntil) ctx.waitUntil(t); else await t; }
       return refuse(E_ROOM, 'too many rooms');
     }
@@ -870,7 +878,11 @@ export async function netUpgrade(request, env, ctx) {
       if ((await r.text()) === '0' && !(await aliasCode(env, game, code, now))) break;   // no room, no live alias
       code = '';
     }
-    if (!code) return new Response('no free room code', { status: 503 });
+    if (!code) {                               // the relay's refusal, not the client's doing: the count taken back
+      const back = limit(env, { net: clientNet(request, env) }, 'uncreate');
+      if (ctx?.waitUntil) ctx.waitUntil(back); else await back;
+      return new Response('no free room code', { status: 503 });
+    }
     return to(code);
   }
   if (!/^[A-Z]{4}$/.test(code)) return new Response('bad code', { status: 400 });
@@ -897,7 +909,7 @@ export async function netUpgrade(request, env, ctx) {
     if (res.status !== 404) return found(res);
   }
   // neither a room nor a live alias: a failed join (counted already)
-  const tally = !optionalWrite(env) ? null : env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
+  const tally = !optionalWrite(env, Date.now(), ctx) ? null : env.STATS?.prepare(COUNT).bind(new Date().toISOString().slice(0, 10), 'net-problem', 'unknown room code', 1).run().catch(() => {});
   if (tally) { if (ctx?.waitUntil) ctx.waitUntil(tally); else await tally; }
   return refuse(E_ROOM, 'room unknown');
 }
