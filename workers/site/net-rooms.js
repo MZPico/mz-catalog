@@ -1421,24 +1421,28 @@ export class Lasting {
     }
   }
 
-  /** #118: a member that has been the sole slowest (the only one at the lowest highest frame, behind the
-   * others) for RELAY_SLOW_S while the match ran below SLOW_PACE of its pace (the highest frame moved less than
-   * a quarter of RELAY_SLOW_S / 60 ms) is lost, as a stall ('slow', a row of net_stalls): a browser tab in
-   * the background sends a frame a second or so, never silent long enough for the stall rule, and the
-   * others crawl with it. The window starts again whenever another member is lowest, or a tie, or the pace
-   * was fine over it. Memory only (a reload starts it afresh). As relay.py's slow_check */
+  /** #118: a member that holds the match hostage is lost, as a stall ('slow', a row of net_stalls): for
+   * RELAY_SLOW_S it was the sole lowest (the only one at the lowest highest frame) while every other member was
+   * blocked by it, at its window's limit (its highest frame at least the delay - 1 past the low member's, 1 at
+   * least: a machine sends its frame f + delay only once it has run frame f, so it cannot send more), and the low member moved under SLOW_PACE of the pace (a quarter of RELAY_SLOW_S / 60 ms). A
+   * browser tab in the background sends a frame a second or so, never silent long enough for the stall rule. A
+   * room slow as a whole (slow machines, emulators slower than real time: the others not at their limit) loses
+   * nobody: the window starts again whenever another member is lowest, a tie, a member ahead that is not
+   * blocked, or the pace was fine over it. Memory only (a reload starts it afresh). As relay.py's slow_check */
   slowCheck(now) {
     const act = this.room.roster.filter((e) => !e.gone && !e.ended);
     const his = act.map((e) => this.hi(e)), low = Math.min(...his), top = Math.max(...his);
     const lows = act.filter((e) => this.hi(e) === low);
-    if (act.length < 2 || low >= top || lows.length !== 1) { this.slow = null; return; }
+    const limit = Math.max(1, (this.hostDelay ?? this.room.delay) - 1);   // (- 1: the others' answer to its last
+    const blocked = act.every((x) => lows.includes(x) || this.hi(x) - low >= limit);   // input on its way)
+    if (act.length < 2 || low >= top || lows.length !== 1 || !blocked) { this.slow = null; return; }
     const e = lows[0];
-    if (this.slow?.order !== e.order) { this.slow = { order: e.order, since: now, top }; return; }
+    if (this.slow?.order !== e.order) { this.slow = { order: e.order, since: now, low }; return; }
     if (now - this.slow.since < this.S.slow) return;
-    if ((top - this.slow.top) * FRAME_MS < SLOW_PACE * (now - this.slow.since)) {
+    if ((low - this.slow.low) * FRAME_MS < SLOW_PACE * (now - this.slow.since)) {
       this.slow = null;
       this.lose(e, now, 'stall', 'slow');
-    } else this.slow = { order: e.order, since: now, top };
+    } else this.slow = { order: e.order, since: now, low };
   }
 
   finish(now) {
