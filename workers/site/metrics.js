@@ -364,12 +364,15 @@ async function collectCloudflare(env, day) {
 // Workers 100,000 requests a day; Durable Objects 100,000 requests (incoming WebSocket messages count 20 to 1,
 // outgoing are free), 13,000 GB-s of duration, 5 million SQLite rows read and 100,000 written; D1 5 million
 // rows read and 100,000 written (an index on a written column is one row more).
+// Cloudflare documents the 20:1 for billing only ("does not affect metrics"); that the Free plan's 100,000 counts
+// so is not established. Until it is, the raw count (each incoming message one) is shown and warned on too.
 export const FREE_LIMITS = {
-  'workers-requests': 100000, 'do-requests': 100000, 'do-gb-s': 13000, 'do-rows-read': 5000000, 'do-rows-written': 100000,
+  'workers-requests': 100000, 'do-requests': 100000, 'do-invocations': 100000, 'do-gb-s': 13000, 'do-rows-read': 5000000, 'do-rows-written': 100000,
   'd1-rows-read': 5000000, 'd1-rows-written': 100000,
 };
 export const USAGE_NAMES = {
-  'workers-requests': 'Workers requests', 'do-requests': 'Durable Object requests', 'do-gb-s': 'Durable Object duration (GB-s)',
+  'workers-requests': 'Workers requests', 'do-requests': 'Durable Object requests (WebSocket messages 20:1, as billed)',
+  'do-invocations': 'Durable Object requests, each WebSocket message one (if the Free plan counts so)', 'do-gb-s': 'Durable Object duration (GB-s)',
   'do-rows-read': 'Durable Object rows read', 'do-rows-written': 'Durable Object rows written',
   'd1-rows-read': 'D1 rows read', 'd1-rows-written': 'D1 rows written',
 };
@@ -393,6 +396,7 @@ export async function collectUsage(env, day) {
     const billed = type === 'hibernation' ? sum.requests / 20 : sum.requests;
     if (type === 'hibernation') add('do-ws-messages', sum.requests);
     add('do-requests', billed); add(`do-requests|${scriptName}`, billed);
+    add('do-invocations', sum.requests); add(`do-invocations|${scriptName}`, sum.requests);
   }
   const p = a.dop?.[0]?.sum;
   if (p) { add('do-gb-s', p.duration ?? 0); add('do-rows-read', p.rowsRead ?? 0); add('do-rows-written', p.rowsWritten ?? 0); }

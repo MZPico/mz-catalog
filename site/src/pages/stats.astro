@@ -216,7 +216,7 @@ import '../styles/global.css';
             <section class="panel"><h2>Online: how games ended</h2>${rank(byKey('net-ends'))}</section>
             <section class="panel"><h2>Online: problems</h2>${rank(byKey('net-problem'))}</section>
             <section class="panel wide"><h2>Cloudflare free plan: the busiest day against each daily limit</h2><div id="usage"><p class="meta">loading…</p></div>
-              <p class="meta">The account's usage (production, staging and the card's shim together), copied each night for the day before. The limits are per day (reset at 00:00 UTC); a Durable Object's WebSocket messages count 20 to 1. Past a limit, that part of Cloudflare refuses until midnight UTC: Workers and Durable Object requests stop the site and the relay, D1's the counters and room lists.</p></section>
+              <p class="meta">The account's usage (production, staging and the card's shim together), copied each night for the day before. The limits are per day (reset at 00:00 UTC). Cloudflare bills a Durable Object's incoming WebSocket messages 20 to 1; whether the Free plan's 100,000 counts them so is not documented, so both are shown. Past a limit, that part of Cloudflare refuses until midnight UTC: Workers and Durable Object requests stop the site and the relay, D1's the counters and room lists.</p></section>
             <section class="panel wide"><h2>Online: matches in the last 24 hours</h2><div id="matches"><p class="meta">loading…</p></div>
               <p class="meta">One row per match the relay ran (lasting rooms), newest first: the room, the machines and names in seat order, how it ended, the delay it started at → ended at. Kept for the last 2000 matches.</p></section>
             <section class="panel"><h2>Plays per ${unit}</h2><div id="c-plays"></div></section>
@@ -268,7 +268,8 @@ import '../styles/global.css';
         if (!hourly) document.getElementById('c-bots').append(barChart(cur, BOT_CLASSES.map(([cls, name, color]) => ({ name, color, values: perDay('bot', (k) => k.split('|')[0] === cls) }))));
       }
 
-      const LIMITS = { 'workers-requests': ['Workers requests', 100000], 'do-requests': ['Durable Object requests', 100000],
+      const LIMITS = { 'workers-requests': ['Workers requests', 100000], 'do-requests': ['Durable Object requests, WebSocket messages 20:1 (as billed)', 100000],
+        'do-invocations': ['Durable Object requests, each message one (if the Free plan counts so)', 100000],
         'do-gb-s': ['Durable Object duration, GB-s', 13000], 'do-rows-written': ['Durable Object rows written', 100000],
         'do-rows-read': ['Durable Object rows read', 5000000], 'd1-rows-written': ['D1 rows written', 100000], 'd1-rows-read': ['D1 rows read', 5000000] };
       async function loadUsage() {
