@@ -582,10 +582,6 @@ export class NetRoom {
           return this.tally(['net-problem', 'unknown room code']);
         }
         if (got === 'full') return send(ws, { op: 'error', code: E_ROOM, text: 'room full' });
-        if (got === 'crowded') {
-          this.tallyLater(['net-problem', 'too many from one address']);
-          return send(ws, { op: 'error', code: E_ROOM, text: 'too many machines from one address' });
-        }
         if (firstGuest) this.tallyLater(['net-rooms', 'joined']);
         return;
       }

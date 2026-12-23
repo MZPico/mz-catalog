@@ -172,8 +172,6 @@ export function relaySettings(env) {
     // socket's create or join, and a lasting room member's HELLO, within RELAY_HELLO_S
     msgRate: n('RELAY_MSG_RATE', 60), msgBurst: n('RELAY_MSG_BURST', 600),
     creates: n('RELAY_CREATES', 10), createWindow: s('RELAY_CREATE_WINDOW_S', 600), hello: s('RELAY_HELLO_S', 10),
-    // #121: machines per address (the join limit's hash) in a permanent room at most
-    permanentPerAddr: n('RELAY_PERMANENT_PER_ADDR', 3),
     // #118: ... with one member the sole slowest for RELAY_SLOW_S: it is lost (as a stall, 'slow')
     slow: s('RELAY_SLOW_S', 20),
     frameEnd: n('RELAY_FRAME_END', FRAME_END),   // (tests only: a lower limit)
@@ -478,19 +476,12 @@ export class Lasting {
     });
   }
 
-  /** a join: 'joined', 'full' (after the silent members are gone), 'crowded' (a permanent room with as many
-   * machines from that address as it takes), or 'gone' when removing them
+  /** a join: 'joined', 'full' (after the silent members are gone), or 'gone' when removing them
    * emptied the room, which is then deleted (the joiner gets "room unknown", as from relay.py) */
   join(ws, a, now, onJoin = () => {}) {
-    let full = false, crowded = false;
+    let full = false;
     this.event(now, () => {
       if (this.list.length >= SLOTS) { full = true; return; }
-      // #121: a permanent room takes RELAY_PERMANENT_PER_ADDR machines from one address at most (its hash;
-      // none without STATS_SALT): a script cannot fill PLAY and CZSK from one address
-      if (this.room.permanent && a.addr && this.list.filter((m) => m.d.addr === a.addr).length >= this.S.permanentPerAddr) {
-        crowded = true;
-        return;
-      }
       onJoin();                                  // (its changes to the room are written with the join)
       const held = new Set(this.list.map((m) => m.d.slot));
       let slot = 0;
@@ -503,7 +494,7 @@ export class Lasting {
       this.postMembers();
       this.idleReset(now);
     });
-    return this.closed ? 'gone' : full ? 'full' : crowded ? 'crowded' : 'joined';
+    return this.closed ? 'gone' : full ? 'full' : 'joined';
   }
 
   /** a member's socket closed (close: the WebSocket close code and reason, null for an error) */
