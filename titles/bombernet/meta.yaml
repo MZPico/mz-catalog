@@ -2,8 +2,8 @@ title: "BomberNet"
 web: true
 network: true
 rooms: { game: 16974, build: 2049 }   # the relay's open rooms on the title page; build = the browser build's BUILD_ID (0x0801): npm run validate checks it against /bombernet/'s page
-version: "0.4.0-rc6"
-release: https://github.com/MZPico/BomberNet/releases/tag/v0.4.0-rc6
+version: "0.4.0-rc7"
+release: https://github.com/MZPico/BomberNet/releases/tag/v0.4.0-rc7
 play: /bombernet/                       # the game compiled to WebAssembly (BomberNet c/platform/web), not the emulated MZ-800
 year: 2026
 publisher: "MZPico"
@@ -14,18 +14,19 @@ original:
 machine: mz-700
 genre: [game]
 files:
-  - path: bombernet-0.4.0-rc6-mz800.mzf
+  - path: bombernet-0.4.0-rc7-mz800.mzf
     kind: standard
     note: "The Sharp MZ-800 build (the MZ-700 plays locally); online rooms need an MZPico with a Pico W and Wi-Fi enabled, or a Unicard with the NET firmware and a relay of your own. Test build: set [cloud] net_relay = staging.mzpico.com, net_port = 80 in mzpico.ini, or you reach the production relay."
 description:
   en: |
-    Test build: BomberNet 0.4.0-rc6, a release candidate of 0.4.0 that plays on the staging relay
+    Test build: BomberNet 0.4.0-rc7, a release candidate of 0.4.0 that plays on the staging relay
     (staging.mzpico.com), not in the production rooms.
 
     Hudson Soft's 1983 Bomber Man for the Sharp MZ-700, taken apart and rebuilt as one
-    game for ten machines: the Sharp MZ-800, the ZX Spectrum, the Amstrad CPC, the Atari
-    XL/XE, the Commodore 64, the Amiga, the Atari ST, the IBM PC under DOS, and the browser,
-    where it runs compiled to WebAssembly. Same bricks, monsters, bonus and exit as the
+    game for thirteen machines: the Sharp MZ-800, the ZX Spectrum, the Amstrad CPC, the MSX,
+    the Atari XL/XE, the Commodore 64, the Apple II, the Amiga, the Atari ST, the IBM PC
+    under DOS, the BBC Master, the Picopad handheld, and the browser, where it runs compiled
+    to WebAssembly. Same bricks, monsters, bonus and exit as the
     original; the four player colours, the lobby with its room codes and the lockstep play
     are new, and every machine simulates the same frames, so any of them meet in one room.
 
@@ -36,12 +37,13 @@ description:
     one player chooses HOST and gets a four-letter room code; the others choose JOIN and
     type it in. Source, documents and the releases: github.com/MZPico/BomberNet.
   cs: |
-    Testovací sestavení: BomberNet 0.4.0-rc6, kandidát na vydání 0.4.0, který hraje přes testovací
+    Testovací sestavení: BomberNet 0.4.0-rc7, kandidát na vydání 0.4.0, který hraje přes testovací
     relay (staging.mzpico.com), ne v ostrých místnostech.
 
     Bomber Man od Hudson Softu z roku 1983 pro Sharp MZ-700, rozebraný a znovu postavený
-    jako jedna hra pro deset strojů: Sharp MZ-800, ZX Spectrum, Amstrad CPC, Atari XL/XE,
-    Commodore 64, Amiga, Atari ST, IBM PC pod DOSem a prohlížeč, kde běží přeložená do
+    jako jedna hra pro třináct strojů: Sharp MZ-800, ZX Spectrum, Amstrad CPC, MSX,
+    Atari XL/XE, Commodore 64, Apple II, Amiga, Atari ST, IBM PC pod DOSem, BBC Master,
+    kapesní Picopad a prohlížeč, kde běží přeložená do
     WebAssembly. Stejné cihly, příšery, bonus i východ jako v originále; nové jsou čtyři
     barvy hráčů, lobby s kódy místností a synchronní hra, a každý stroj počítá tytéž snímky,
     takže se kterékoli z nich sejdou v jedné místnosti.
@@ -53,12 +55,13 @@ description:
     dostane čtyřpísmenný kód místnosti; ostatní zvolí JOIN a kód zadají. Zdrojové kódy,
     dokumenty a vydání: github.com/MZPico/BomberNet.
   de: |
-    Testversion: BomberNet 0.4.0-rc6, ein Release Candidate von 0.4.0, der über das Staging-Relay
+    Testversion: BomberNet 0.4.0-rc7, ein Release Candidate von 0.4.0, der über das Staging-Relay
     (staging.mzpico.com) spielt, nicht in den Räumen des Produktivbetriebs.
 
     Hudson Softs Bomber Man von 1983 für den Sharp MZ-700, auseinandergenommen und als ein
-    Spiel für zehn Rechner neu gebaut: Sharp MZ-800, ZX Spectrum, Amstrad CPC, Atari XL/XE,
-    Commodore 64, Amiga, Atari ST, IBM PC unter DOS und der Browser, wo es nach WebAssembly
+    Spiel für dreizehn Rechner neu gebaut: Sharp MZ-800, ZX Spectrum, Amstrad CPC, MSX,
+    Atari XL/XE, Commodore 64, Apple II, Amiga, Atari ST, IBM PC unter DOS, BBC Master, das
+    Handheld Picopad und der Browser, wo es nach WebAssembly
     übersetzt läuft. Dieselben Ziegel, Monster, Bonus und Ausgang wie im Original; neu sind
     die vier Spielerfarben, die Lobby mit ihren Raumcodes und das Lockstep-Spiel, und jeder
     Rechner berechnet dieselben Frames, sodass sich beliebige in einem Raum treffen.
@@ -71,12 +74,12 @@ description:
     Buchstaben; die anderen wählen JOIN und tippen ihn ein. Quelltext, Dokumente und die
     Veröffentlichungen: github.com/MZPico/BomberNet.
   ja: |
-    テスト版: BomberNet 0.4.0-rc6 は 0.4.0 のリリース候補で、本番のルームではなくステージング用
+    テスト版: BomberNet 0.4.0-rc7 は 0.4.0 のリリース候補で、本番のルームではなくステージング用
     リレー (staging.mzpico.com) で遊びます。
 
-    1983 年にハドソンが Sharp MZ-700 向けに出したボンバーマンを解析し、10 機種で動く 1 本の
-    ゲームとして作り直しました。Sharp MZ-800、ZX Spectrum、Amstrad CPC、Atari XL/XE、
-    Commodore 64、Amiga、Atari ST、DOS の IBM PC、そして WebAssembly に変換して動くブラウザー
+    1983 年にハドソンが Sharp MZ-700 向けに出したボンバーマンを解析し、13 機種で動く 1 本の
+    ゲームとして作り直しました。Sharp MZ-800、ZX Spectrum、Amstrad CPC、MSX、Atari XL/XE、
+    Commodore 64、Apple II、Amiga、Atari ST、DOS の IBM PC、BBC Master、携帯機 Picopad、そして WebAssembly に変換して動くブラウザー
     版です。ブロック、モンスター、ボーナス、出口はオリジナルのまま。4 色のプレイヤー、ルーム
     コードつきのロビー、ロックステップ対戦が新しく、どの機種も同じフレームを計算するので、
     どの組み合わせでも同じルームで遊べます。
@@ -120,7 +123,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/mz-800.md
     name: "Sharp MZ-800"
     files:
-      - { path: bombernet-0.4.0-rc6-mz800.mzf, label: ".mzf" }
+      - { path: bombernet-0.4.0-rc7-mz800.mzf, label: ".mzf" }
     needs:
       en: "A Sharp MZ-800; an MZPico loads it straight from this catalog. The MZ-700 plays locally."
       cs: "Sharp MZ-800; MZPico ho nahraje přímo z tohoto katalogu. Na MZ-700 se hraje bez sítě."
@@ -145,7 +148,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/zx-spectrum-48k.md
     name: "ZX Spectrum 48K"
     files:
-      - { path: bombernet-0.4.0-rc6-zx-spectrum-48k.tap, label: ".tap" }
+      - { path: bombernet-0.4.0-rc7-zx-spectrum-48k.tap, label: ".tap" }
     needs:
       en: "A ZX Spectrum 48K or larger; LOAD \"\" (on a Spectranext choose 48 BASIC first). Also runs in FuseX."
       cs: "ZX Spectrum 48K nebo větší; LOAD \"\" (na Spectranextu nejdřív zvolte 48 BASIC). Běží i ve FuseX."
@@ -165,7 +168,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/element-zx-128k-esp01.md
     name: "eLeMeNt ZX, 128K mode, with an ESP-01"
     files:
-      - { path: bombernet-0.4.0-rc6-zx-spectrum-128k-esp01.tap, label: ".tap" }
+      - { path: bombernet-0.4.0-rc7-zx-spectrum-128k-esp01.tap, label: ".tap" }
     needs:
       en: "An eLeMeNt ZX board in its ZX Spectrum 128K mode, with its ESP-01 Wi-Fi module. Milan Stava's port; written for the MB03+ interface too, untried there."
       cs: "Deska eLeMeNt ZX v režimu ZX Spectrum 128K s jejím Wi-Fi modulem ESP-01. Port Milana Stavy; psaný i pro rozhraní MB03+, tam nevyzkoušený."
@@ -213,8 +216,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amstrad-cpc.md
     name: "Amstrad CPC"
     files:
-      - { path: bombernet-0.4.0-rc6-amstrad-cpc.dsk, label: "disk image" }
-      - { path: bombernet-0.4.0-rc6-amstrad-cpc.cpc, label: "program" }
+      - { path: bombernet-0.4.0-rc7-amstrad-cpc.dsk, label: "disk image" }
+      - { path: bombernet-0.4.0-rc7-amstrad-cpc.cpc, label: "program" }
     needs:
       en: "A CPC 464 or larger, 64 KB; run the program from the disk."
       cs: "CPC 464 nebo větší, 64 KB; program se spouští z disku."
@@ -230,11 +233,36 @@ ports:
       cs: "Kurzorové klávesy a mezerník (nebo Copy); W A S D a E; dva joysticky; ESC opustí zápas."
       de: "Cursortasten und Leertaste (oder Copy); W A S D und E; zwei Joysticks; ESC verlässt ein Match."
       ja: "カーソルキーとスペース (または Copy)、W A S D と E、ジョイスティック 2 本。ESC で対戦から抜けます。"
+  - machine: msx
+    guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/msx.md
+    name: "MSX"
+    files:
+      - { path: bombernet-0.4.0-rc7-msx.com, label: "program" }
+    needs:
+      en: "Any MSX with 64 KB and MSX-DOS 1 or later; copy the file as BOMBER.COM and type BOMBER. Also runs in openMSX."
+      cs: "Jakékoli MSX s 64 KB a MSX-DOS 1 nebo novějším; soubor zkopírujte jako BOMBER.COM a napište BOMBER. Běží i v openMSX."
+      de: "Jeder MSX mit 64 KB und MSX-DOS 1 oder neuer; die Datei als BOMBER.COM kopieren und BOMBER eintippen. Läuft auch in openMSX."
+      ja: "64 KB の MSX と MSX-DOS 1 以降。ファイルを BOMBER.COM としてコピーし、BOMBER と入力します。openMSX でも動きます。"
+    network:
+      en: "A network interface with TCP/IP UNAPI: the SM-X's Wi-Fi, or an ESP8266/ESP32 Wi-Fi cartridge with DucaSP's UNAPI ROM."
+      cs: "Síťové rozhraní s TCP/IP UNAPI: Wi-Fi v SM-X, nebo Wi-Fi cartridge s ESP8266/ESP32 a UNAPI ROM od DucaSP."
+      de: "Eine Netzwerkschnittstelle mit TCP/IP UNAPI: das WLAN des SM-X oder ein ESP8266/ESP32-WLAN-Modul mit DucaSPs UNAPI-ROM."
+      ja: "TCP/IP UNAPI 対応のネットワークインターフェース: SM-X の Wi-Fi、または DucaSP の UNAPI ROM を載せた ESP8266/ESP32 の Wi-Fi カートリッジ。"
+    keys:
+      en: "Cursor keys and Space (Graph when two share the keyboard); W A S D and Q; two joysticks; ESC leaves a match."
+      cs: "Kurzorové klávesy a mezerník (Graph, když se o klávesnici dělí dva); W A S D a Q; dva joysticky; ESC opustí zápas."
+      de: "Cursortasten und Leertaste (Graph, wenn sich zwei die Tastatur teilen); W A S D und Q; zwei Joysticks; ESC verlässt ein Match."
+      ja: "カーソルキーとスペース (2 人でキーボードを使うときは GRAPH)、W A S D と Q、ジョイスティック 2 本。ESC で対戦から抜けます。"
+    limits:
+      en: "Experimental: tested in an emulator only, not yet on a real MSX. Reports from real hardware are welcome."
+      cs: "Experimentální: vyzkoušeno jen v emulátoru, na skutečném MSX zatím ne. Zprávy ze skutečného hardwaru vítány."
+      de: "Experimentell: nur im Emulator erprobt, auf einem echten MSX noch nicht. Berichte von echter Hardware sind willkommen."
+      ja: "試験的: エミュレーターでのみ動作確認済みで、実機の MSX ではまだです。実機での報告を歓迎します。"
   - machine: atari-xl
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-xl.md
     name: "Atari XL/XE"
     files:
-      - { path: bombernet-0.4.0-rc6-atari-xl.xex, label: ".xex" }
+      - { path: bombernet-0.4.0-rc7-atari-xl.xex, label: ".xex" }
     needs:
       en: "An Atari XL/XE with 64 KB; load the .xex from a disk or a FujiNet."
       cs: "Atari XL/XE s 64 KB; .xex se nahrává z disku nebo z FujiNetu."
@@ -259,8 +287,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/c64.md
     name: "Commodore 64"
     files:
-      - { path: bombernet-0.4.0-rc6-c64.d64, label: "disk image" }
-      - { path: bombernet-0.4.0-rc6-c64.prg, label: "program" }
+      - { path: bombernet-0.4.0-rc7-c64.d64, label: "disk image" }
+      - { path: bombernet-0.4.0-rc7-c64.prg, label: "program" }
     needs:
       en: "Any Commodore 64, PAL or NTSC."
       cs: "Jakýkoli Commodore 64, PAL i NTSC."
@@ -276,12 +304,37 @@ ports:
       cs: "Kurzorové klávesy a mezerník (nebo Return); W A S D a E; joysticky v portech 1 a 2; RUN/STOP opustí zápas."
       de: "Cursortasten und Leertaste (oder Return); W A S D und E; Joysticks in Port 1 und 2; RUN/STOP verlässt ein Match."
       ja: "カーソルキーとスペース (または Return)、W A S D と E、ポート 1・2 のジョイスティック。RUN/STOP で対戦から抜けます。"
+  - machine: apple2
+    guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/apple2.md
+    name: "Apple II"
+    files:
+      - { path: bombernet-0.4.0-rc7-apple2.po, label: "disk image" }
+    needs:
+      en: "An Apple IIe with 64 KB, a IIc or a IIgs, PAL or NTSC; the 800 KB disk image boots from a FujiNet or a hard disk card, not from a 5.25\" floppy."
+      cs: "Apple IIe se 64 KB, IIc nebo IIgs, PAL i NTSC; obraz disku (800 KB) bootuje z FujiNetu nebo z karty pevného disku, ne z 5,25\" diskety."
+      de: "Ein Apple IIe mit 64 KB, ein IIc oder IIgs, PAL oder NTSC; das 800-KB-Diskettenabbild bootet von einem FujiNet oder einer Festplattenkarte, nicht von einer 5,25\"-Diskette."
+      ja: "64 KB の Apple IIe、IIc、IIgs (PAL / NTSC)。800 KB のディスクイメージは FujiNet かハードディスクカードから起動します。5.25 インチフロッピーからは起動できません。"
+    network:
+      en: "A FujiNet."
+      cs: "FujiNet."
+      de: "Ein FujiNet."
+      ja: "FujiNet。"
+    keys:
+      en: "Arrow keys and Open Apple (or Space); two joysticks; ESC leaves a match."
+      cs: "Šipky a Open Apple (nebo mezerník); dva joysticky; ESC opustí zápas."
+      de: "Pfeiltasten und Open Apple (oder Leertaste); zwei Joysticks; ESC verlässt ein Match."
+      ja: "矢印キーと Open Apple (またはスペース)、ジョイスティック 2 本。ESC で対戦から抜けます。"
+    limits:
+      en: "Experimental: tested on an emulated IIe only, not yet on a real one; the IIc and the IIgs have not been tried at all. Reports from real hardware are welcome."
+      cs: "Experimentální: vyzkoušeno jen na emulovaném IIe, na skutečném zatím ne; IIc a IIgs nebyly vyzkoušeny vůbec. Zprávy ze skutečného hardwaru vítány."
+      de: "Experimentell: nur auf einem emulierten IIe erprobt, auf einem echten noch nicht; IIc und IIgs wurden gar nicht ausprobiert. Berichte von echter Hardware sind willkommen."
+      ja: "試験的: エミュレーターの IIe でのみ動作確認済みで、実機ではまだです。IIc と IIgs は一度も試されていません。実機での報告を歓迎します。"
   - machine: amiga
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amiga.md
     name: "Amiga"
     files:
-      - { path: bombernet-0.4.0-rc6-amiga.adf, label: "bootable floppy" }
-      - { path: bombernet-0.4.0-rc6-amiga, label: "program" }
+      - { path: bombernet-0.4.0-rc7-amiga.adf, label: "bootable floppy" }
+      - { path: bombernet-0.4.0-rc7-amiga, label: "program" }
     needs:
       en: "Any Amiga with Kickstart 2.04 or later, 512 KB of chip RAM (1 MB in all recommended); the floppy boots."
       cs: "Jakákoli Amiga s Kickstartem 2.04 a novějším, 512 KB chip RAM (doporučen 1 MB celkem); disketa je bootovací."
@@ -301,8 +354,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-st.md
     name: "Atari ST"
     files:
-      - { path: bombernet-0.4.0-rc6-atari-st.st, label: "bootable floppy" }
-      - { path: bombernet-0.4.0-rc6-atari-st.prg, label: "program" }
+      - { path: bombernet-0.4.0-rc7-atari-st.st, label: "bootable floppy" }
+      - { path: bombernet-0.4.0-rc7-atari-st.prg, label: "program" }
     needs:
       en: "An ST, STE, Mega ST or Mega STE with 512 KB or more and a colour monitor; the floppy boots. Also runs in Hatari."
       cs: "ST, STE, Mega ST nebo Mega STE s 512 KB nebo více a barevným monitorem; disketa je bootovací. Běží i v Hatari."
@@ -322,8 +375,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/pc-dos.md
     name: "IBM PC (DOS)"
     files:
-      - { path: bombernet-0.4.0-rc6-pc-dos.exe, label: "program" }
-      - { path: bombernet-0.4.0-rc6-pc-dos.img, label: "floppy image" }
+      - { path: bombernet-0.4.0-rc7-pc-dos.exe, label: "program" }
+      - { path: bombernet-0.4.0-rc7-pc-dos.img, label: "floppy image" }
     needs:
       en: "Any PC from an 8088 up, DOS 3 or FreeDOS; CGA, EGA or VGA; PC speaker, AdLib or Sound Blaster. BOMBER /? lists the switches."
       cs: "Jakékoli PC od 8088 výš, DOS 3 nebo FreeDOS; CGA, EGA nebo VGA; PC speaker, AdLib nebo Sound Blaster. BOMBER /? vypíše přepínače."
@@ -344,4 +397,54 @@ ports:
       cs: "XT na 4,77 MHz hraje v prostém lockstepu, v síťovém zápase o něco pomaleji; od 286 výš předbíhání skryje zpoždění vstupu."
       de: "Ein XT mit 4,77 MHz spielt im einfachen Lockstep, im Netzwerk-Match etwas langsamer; ab einem 286 verbirgt das Run-ahead die Eingabeverzögerung."
       ja: "4.77 MHz の XT は通常のロックステップで動き、ネットワーク対戦では少し遅くなります。286 以上では先行実行が入力遅延を隠します。"
+  - machine: bbc-master
+    guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/bbc-master.md
+    name: "BBC Master 128"
+    files:
+      - { path: bombernet-0.4.0-rc7-bbc-master.ssd, label: "disc image" }
+    needs:
+      en: "A BBC Master 128 and a colour monitor or TV (not a Model B, a B+ or a Master Compact); SHIFT+BREAK starts the disc."
+      cs: "BBC Master 128 a barevný monitor nebo televize (ne Model B, B+ ani Master Compact); disketu spustí SHIFT+BREAK."
+      de: "Ein BBC Master 128 und ein Farbmonitor oder Fernseher (kein Model B, B+ oder Master Compact); SHIFT+BREAK startet die Diskette."
+      ja: "BBC Master 128 とカラーモニターまたはテレビ (Model B、B+、Master Compact は不可)。SHIFT+BREAK でディスクが起動します。"
+    network:
+      en: "A Wi-Fi modem on the RS423 port (an ESP8266 or ESP32 with Hayes commands), set to 19,200 bps."
+      cs: "Wi-Fi modem na portu RS423 (ESP8266 nebo ESP32 s příkazy Hayes), nastavený na 19 200 b/s."
+      de: "Ein WLAN-Modem am RS423-Port (ein ESP8266 oder ESP32 mit Hayes-Befehlen), auf 19.200 bps eingestellt."
+      ja: "RS423 ポートの Wi-Fi モデム (Hayes コマンド対応の ESP8266 または ESP32)、速度は 19,200 bps。"
+    keys:
+      en: "Cursor keys and Space (Copy when two share the keyboard); W A S D and E; two analogue joysticks; ESCAPE leaves a match."
+      cs: "Kurzorové klávesy a mezerník (Copy, když se o klávesnici dělí dva); W A S D a E; dva analogové joysticky; ESCAPE opustí zápas."
+      de: "Cursortasten und Leertaste (Copy, wenn sich zwei die Tastatur teilen); W A S D und E; zwei analoge Joysticks; ESCAPE verlässt ein Match."
+      ja: "カーソルキーとスペース (2 人でキーボードを使うときは COPY)、W A S D と E、アナログジョイスティック 2 本。ESCAPE で対戦から抜けます。"
+    limits:
+      en: "Experimental: tested in an emulator only, not yet on a real BBC Master. Reports from real hardware are welcome."
+      cs: "Experimentální: vyzkoušeno jen v emulátoru, na skutečném BBC Masteru zatím ne. Zprávy ze skutečného hardwaru vítány."
+      de: "Experimentell: nur im Emulator erprobt, auf einem echten BBC Master noch nicht. Berichte von echter Hardware sind willkommen."
+      ja: "試験的: エミュレーターでのみ動作確認済みで、実機の BBC Master ではまだです。実機での報告を歓迎します。"
+  - machine: picopad
+    guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/picopad.md
+    name: "Picopad"
+    files:
+      - { path: bombernet-0.4.0-rc7-picopad.zip, label: "SD card files" }
+    needs:
+      en: "A Picopad Wifi or Pro handheld; unzip the file onto its SD card and start BOMBER from the menu."
+      cs: "Kapesní Picopad Wifi nebo Pro; soubor rozbalte na jeho SD kartu a v menu spusťte BOMBER."
+      de: "Ein Handheld Picopad Wifi oder Pro; die Datei auf seine SD-Karte entpacken und BOMBER im Menü starten."
+      ja: "携帯機 Picopad の Wifi または Pro。ファイルを SD カードに展開し、メニューから BOMBER を起動します。"
+    network:
+      en: "Its own Wi-Fi (2.4 GHz); the network's name and password go in the file BOMBER/WIFI.TXT on the SD card."
+      cs: "Vlastní Wi-Fi (2,4 GHz); název sítě a heslo patří do souboru BOMBER/WIFI.TXT na SD kartě."
+      de: "Das eigene WLAN (2,4 GHz); Name und Passwort des Netzes stehen in der Datei BOMBER/WIFI.TXT auf der SD-Karte."
+      ja: "本体の Wi-Fi (2.4 GHz)。ネットワーク名とパスワードは SD カードの BOMBER/WIFI.TXT に書きます。"
+    keys:
+      en: "D-pad and A; B leaves a match, X deletes a letter, Y goes back to the menu. One player on the machine."
+      cs: "Křížový ovladač a A; B opustí zápas, X maže písmeno, Y se vrátí do menu. Na přístroji hraje jeden hráč."
+      de: "Steuerkreuz und A; B verlässt ein Match, X löscht einen Buchstaben, Y führt zurück ins Menü. Ein Spieler am Gerät."
+      ja: "十字キーと A。B で対戦から抜け、X で文字を消し、Y でメニューに戻ります。本体で遊べるのは 1 人です。"
+    limits:
+      en: "Experimental: never tested on a real Picopad, only on a desktop computer that runs the same code. Reports are very welcome."
+      cs: "Experimentální: na skutečném Picopadu nikdy nevyzkoušeno, jen na stolním počítači se stejným kódem. Zprávy velmi vítány."
+      de: "Experimentell: nie auf einem echten Picopad erprobt, nur auf einem Desktop-Computer mit demselben Code. Berichte sind sehr willkommen."
+      ja: "試験的: 実機の Picopad では一度も試されておらず、同じコードをパソコン上で動かして確認しただけです。報告を大いに歓迎します。"
 source: MZPico/BomberNet on GitHub, built from the C port of the 1983 Hudson Soft original (bomber.mzf, the MZ-700 tape).
