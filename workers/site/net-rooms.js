@@ -65,7 +65,7 @@ const HISTORY = 256;
 const PACED = new Set(['mz-800', 'mz-800-emulator']);
 // the platforms whose builds run a frame ahead (BomberNet docs/rollback-plan.md), for a desync's report (the
 // 128K build on a Next or an eLeMeNt at turbo runs ahead too, which the relay cannot see: lockstep there)
-const RUNAHEAD = new Set(['browser', 'pc-dos', 'amiga', 'atari-st']);
+const RUNAHEAD = new Set(['browser', 'pc-dos', 'amiga', 'atari-st', 'picopad']);
 const DESYNC_WAIT_MS = 1000;                // a desync: the other machines' hashes of that frame awaited this long at
                                             // most, so that the report names the odd one out (relay.py DESYNC_WAIT_S)
 const DESYNC_ROWS = 200;                    // net_desyncs keeps the last this many reports

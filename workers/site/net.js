@@ -79,7 +79,8 @@ export function roomCode() {
   return [...a].map((b) => ALPHABET[b % ALPHABET.length]).join('');
 }
 
-const PLATFORMS = new Set(['browser', 'mz-800', 'zx-spectrum-48k', 'element-zx-128k', 'zx-spectrum-next', 'amstrad-cpc', 'atari-xl', 'c64', 'amiga', 'atari-st', 'pc-dos']);
+const PLATFORMS = new Set(['browser', 'mz-800', 'zx-spectrum-48k', 'element-zx-128k', 'zx-spectrum-next', 'amstrad-cpc', 'atari-xl', 'c64', 'amiga', 'atari-st', 'pc-dos',
+  'picopad', 'bbc-master', 'apple2', 'msx']);
 
 /** The machine behind a connection. Today only the kinds can be told apart without
  * the client saying: every machine on the shared C client sends the same User-Agent. */

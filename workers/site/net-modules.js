@@ -16,6 +16,7 @@ export const MACHINES = {
   'mz-800': 'MZ-800', 'mz-800-emulator': 'MZ-800', 'zx-spectrum-48k': 'ZX SPECTRUM 48K',
   'element-zx-128k': 'ZX SPECTRUM 128K', 'zx-spectrum-next': 'ZX SPECTRUM NEXT', 'amstrad-cpc': 'AMSTRAD CPC',
   'atari-xl': 'ATARI XL', 'c64': 'C64', 'amiga': 'AMIGA', 'atari-st': 'ATARI ST', 'pc-dos': 'PC', 'browser': 'BROWSER',
+  'picopad': 'PICOPAD', 'bbc-master': 'BBC MASTER', 'apple2': 'APPLE II', 'msx': 'MSX',
 };
 
 // ... and its abbreviation in the list room (relay.py's MACHINES)
@@ -23,6 +24,7 @@ export const MACHINE_SHORT = {
   'mz-800': 'MZ800', 'mz-800-emulator': 'MZ800', 'zx-spectrum-48k': 'ZX48', 'element-zx-128k': 'ZX128',
   'zx-spectrum-next': 'NEXT', 'amstrad-cpc': 'CPC', 'atari-xl': 'ATARI', 'c64': 'C64', 'amiga': 'AMIGA',
   'atari-st': 'ST', 'pc-dos': 'PC', 'browser': 'WEB',
+  'picopad': 'PPAD', 'bbc-master': 'BBC', 'apple2': 'APPLE', 'msx': 'MSX',
 };
 
 const CHAR = /[A-Z0-9 -]/;
