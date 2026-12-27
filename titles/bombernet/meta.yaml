@@ -33,9 +33,18 @@ description:
     Co-op: one to four players clear the stages together. Deathmatch: no monsters, the
     players start in the corners, the last one standing wins the round and the first to win
     three rounds wins the match. Up to four people play on one machine, sharing the keyboard
-    and the joysticks, or on several machines over the network, in any mix. To play online,
-    one player chooses HOST and gets a four-letter room code; the others choose JOIN and
-    type it in. Source, documents and the releases: github.com/MZPico/BomberNet.
+    and the joysticks, or on several machines over the network, in any mix.
+
+    To play online, one player chooses HOST and opens a room with a four-letter code. The
+    others choose JOIN and type the code in, or pick the room from the list of open rooms.
+    The room stays open after the match: everybody comes back to its lobby, which keeps the
+    score, and the host starts the next match. Players can come and go between the matches,
+    and when a machine drops out, the others play on.
+
+    Nobody to play with? The rooms PLAY and CZSK (for Czech and Slovak players) are always
+    open: choose JOIN and type PLAY or CZSK as the code.
+
+    Source, documents and the releases: github.com/MZPico/BomberNet.
   cs: |
     Testovací sestavení: BomberNet 0.4.0-rc8, kandidát na vydání 0.4.0, který hraje přes testovací
     relay (staging.mzpico.com), ne v ostrých místnostech.
@@ -51,9 +60,18 @@ description:
     Kooperace: jeden až čtyři hráči společně čistí úrovně. Deathmatch: bez příšer, hráči
     začínají v rozích, poslední přeživší vyhrává kolo a kdo první vyhraje tři kola, vyhrává
     zápas. Na jednom stroji hrají až čtyři lidé, o klávesnici a joysticky se podělí, nebo na
-    více strojích po síti, v libovolné kombinaci. Pro hru online jeden hráč zvolí HOST a
-    dostane čtyřpísmenný kód místnosti; ostatní zvolí JOIN a kód zadají. Zdrojové kódy,
-    dokumenty a vydání: github.com/MZPico/BomberNet.
+    více strojích po síti, v libovolné kombinaci.
+
+    Pro hru online jeden hráč zvolí HOST a otevře místnost se čtyřpísmenným kódem. Ostatní
+    zvolí JOIN a kód zadají, nebo si místnost vyberou ze seznamu otevřených místností.
+    Místnost zůstává otevřená i po zápase: všichni se vrátí do lobby, kde se počítá skóre, a
+    hostitel spustí další zápas. Mezi zápasy mohou hráči přicházet a odcházet, a když některý
+    stroj vypadne, ostatní hrají dál.
+
+    Nemáte s kým hrát? Místnosti PLAY a CZSK (pro české a slovenské hráče) jsou otevřené
+    stále: zvolte JOIN a jako kód zadejte PLAY nebo CZSK.
+
+    Zdrojové kódy, dokumenty a vydání: github.com/MZPico/BomberNet.
   de: |
     Testversion: BomberNet 0.4.0-rc8, ein Release Candidate von 0.4.0, der über das Staging-Relay
     (staging.mzpico.com) spielt, nicht in den Räumen des Produktivbetriebs.
@@ -70,9 +88,19 @@ description:
     Spieler starten in den Ecken, der letzte Überlebende gewinnt die Runde und wer zuerst
     drei Runden gewinnt, gewinnt das Match. Bis zu vier Leute spielen an einem Rechner und
     teilen sich Tastatur und Joysticks, oder an mehreren Rechnern übers Netz, beliebig
-    gemischt. Für ein Spiel online wählt ein Spieler HOST und bekommt einen Raumcode aus vier
-    Buchstaben; die anderen wählen JOIN und tippen ihn ein. Quelltext, Dokumente und die
-    Veröffentlichungen: github.com/MZPico/BomberNet.
+    gemischt.
+
+    Für ein Spiel online wählt ein Spieler HOST und eröffnet einen Raum mit einem Code aus
+    vier Buchstaben. Die anderen wählen JOIN und tippen den Code ein oder suchen sich den Raum
+    in der Liste der offenen Räume aus. Der Raum bleibt nach dem Match offen: alle kommen in
+    die Lobby zurück, die den Punktestand führt, und der Gastgeber startet das nächste Match.
+    Zwischen den Matches können Spieler kommen und gehen, und wenn ein Rechner ausfällt,
+    spielen die anderen weiter.
+
+    Niemand zum Spielen da? Die Räume PLAY und CZSK (für tschechische und slowakische Spieler)
+    sind immer offen: JOIN wählen und PLAY oder CZSK als Code eintippen.
+
+    Quelltext, Dokumente und die Veröffentlichungen: github.com/MZPico/BomberNet.
   ja: |
     テスト版: BomberNet 0.4.0-rc8 は 0.4.0 のリリース候補で、本番のルームではなくステージング用
     リレー (staging.mzpico.com) で遊びます。
@@ -87,9 +115,17 @@ description:
     協力プレイでは 1〜4 人でステージを進みます。デスマッチにはモンスターがおらず、四隅から
     始めて最後まで残った人がラウンドの勝者、先に 3 ラウンド取った人が勝ちです。1 台でキーボ
     ードとジョイスティックを分け合って最大 4 人、または複数の機種でネットワーク越しに、組み
-    合わせは自由。オンラインで遊ぶには、1 人が HOST を選んで 4 文字のルームコードを受け取り、
-    ほかの人は JOIN を選んでそのコードを入力します。ソースコード、資料、リリース:
-    github.com/MZPico/BomberNet。
+    合わせは自由。
+
+    オンラインで遊ぶには、1 人が HOST を選んで 4 文字のコードのルームを開き、ほかの人は JOIN を
+    選んでそのコードを入力するか、募集中のルームの一覧から選びます。ルームは対戦が終わっても
+    開いたままです。全員がスコアの残るロビーに戻り、ホストが次の対戦を始めます。対戦の合間に
+    出入りでき、途中で抜けた機種があっても、残りの人はそのまま続けられます。
+
+    相手がいないときは、いつでも開いているルーム PLAY と CZSK (チェコとスロバキアのプレイヤー
+    向け) へ。JOIN を選び、コードとして PLAY または CZSK を入力します。
+
+    ソースコード、資料、リリース: github.com/MZPico/BomberNet。
 controls: |
   Cursor keys — menu, player 1
   Space — start, drop a bomb (CR when a second keyboard player is set)
