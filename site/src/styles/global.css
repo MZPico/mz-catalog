@@ -936,6 +936,13 @@ body.pseudo-fs-on { overflow: hidden; }
 .rooms-table[hidden] { display: none; }
 .rooms-table td { vertical-align: middle; }
 .rooms-table td .mono { font-family: var(--mono); font-weight: 600; letter-spacing: 0.08em; }
+.rooms .table-wrap { position: relative; }   /* (its sr-only header stays inside: the page does not overflow) */
+.rooms-table th:last-child, .rooms-table td:last-child { position: sticky; right: 0; }   /* Join and Copy link: in view, however narrow */
+table.rooms-table { overflow: visible; }      /* (hidden, the sticky column would not stick) */
+.rooms-table td:last-child { background: var(--surface); }
+@media (max-width: 640px) { .rooms-table td:last-child .btn { display: block; width: 100%; text-align: center; } .rooms-table td:last-child .btn + .btn { margin-top: 0.3rem; } }
 .rooms-table .btn { padding: 0.25rem 0.8rem; font-size: 0.85rem; }
 .rooms-status { margin-top: 0.6rem; }
+.rooms-link:empty { margin: 0; }
+.rooms-link input { width: min(100%, 26rem); font-family: var(--mono); }
 .rooms-status .btn { margin-left: 0.4rem; padding: 0.2rem 0.7rem; font-size: 0.85rem; }

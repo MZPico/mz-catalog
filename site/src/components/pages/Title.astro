@@ -169,6 +169,7 @@ const breadcrumbLd = {
           </table>
         </div>
         <p class="rooms-status meta" role="status" aria-live="polite">{t.rooms.loading}</p>
+        <p class="rooms-link meta" role="status"></p>
       </section>
     )}
 
@@ -297,7 +298,39 @@ const breadcrumbLd = {
       for (const c of content) td.append(c);
       return td;
     };
+    // Copy link: the same address as Join, for a friend. The share sheet on a touch screen that has one, else
+    // the clipboard, else the link itself below the list. (Every room here is listed: no secret in its link.)
+    const linkNote = roomsBox.querySelector<HTMLElement>('.rooms-link')!;
+    let copied = '', copiedTimer = 0;
+    const share = !!navigator.share && matchMedia('(pointer: coarse)').matches;
+    const label = (code: string) => (copied === code ? L.copied : share ? L.share : L.copy);
+    const name = (b: HTMLElement, code: string) => {   // (its accessible name starts with the text on it)
+      b.textContent = label(code);
+      b.setAttribute('aria-label', `${label(code)}: ${L.room} ${code}`);
+    };
+    const giveLink = async (code: string, url: string) => {
+      linkNote.replaceChildren();
+      if (share) {
+        try { await navigator.share({ title: 'BomberNet', text: L.shareText, url }); return; }
+        catch (err) { if ((err as Error).name === 'AbortError') return; }   // (closed by the reader)
+      }
+      try { await navigator.clipboard.writeText(url); }
+      catch {
+        const box = Object.assign(document.createElement('input'), { type: 'text', readOnly: true, value: url });
+        box.setAttribute('aria-label', L.copyYourself);
+        linkNote.replaceChildren(L.copyYourself + ' ', box);
+        box.focus(); box.select();
+        return;
+      }
+      copied = code;
+      linkNote.textContent = L.copiedNote.replace('{code}', code);
+      const relabel = () => body.querySelectorAll<HTMLElement>('[data-copy]').forEach((b) => { name(b, b.dataset.copy!); });
+      relabel();
+      clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => { copied = ''; linkNote.replaceChildren(); relabel(); }, 5000);
+    };
     const show = (rooms: Room[]) => {
+      const at = body.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset : null;   // (the focus, kept over a refresh)
       body.replaceChildren();
       for (const r of rooms) {
         const tr = body.insertRow();
@@ -320,7 +353,13 @@ const breadcrumbLd = {
           a.rel = 'nofollow';
           a.textContent = L.join;
           a.setAttribute('aria-label', L.joinLabel.replace('{code}', r.code));
-          act.append(a);
+          a.dataset.join = r.code;
+          const c = Object.assign(document.createElement('button'), { type: 'button', className: 'btn' });
+          c.dataset.copy = r.code;
+          name(c, r.code);
+          c.addEventListener('click', () => giveLink(r.code, a.href));
+          act.append(a, ' ', c);
+          if (at?.join === r.code) a.focus(); else if (at?.copy === r.code) c.focus();
         } else act.append(Object.assign(document.createElement('span'), { className: 'meta', textContent: L.otherVersion }));
       }
       table.hidden = !rooms.length;
