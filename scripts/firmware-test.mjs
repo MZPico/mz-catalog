@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { firmware } from '../workers/api-shim/firmware.js';
 
 const file = new Uint8Array(512 * 100).map((_, i) => (i * 7) ^ (i >> 8));
-let store, asked, tag, broken, gone;
-const reset = () => { store = new Map(); asked = []; tag = 'v0.9.0'; broken = false; gone = false; };
+let store, asked, tag, broken, gone, status;
+const reset = () => { store = new Map(); asked = []; tag = 'v0.9.0'; broken = false; gone = false; status = 0; };
 globalThis.caches = { default: {
   async match(k) { return store.has(k) ? new Response(store.get(k)) : undefined; },
   async put(k, r) { store.set(k, new Uint8Array(await r.arrayBuffer())); },
@@ -13,6 +13,7 @@ globalThis.caches = { default: {
 globalThis.fetch = async (url) => {
   asked.push(url);
   if (broken) throw new Error('down');
+  if (status && !url.endsWith('/releases/latest')) return new Response('busy', { status });
   if (url.endsWith('/releases/latest')) return new Response(null, { status: 302, headers: { Location: `https://github.com/MZPico/MZPico-firmware/releases/tag/${tag}` } });
   if (!gone && url.endsWith(`/download/${tag}/mzpico_deluxe_2m_w_${tag}.uf2`)) return new Response(file);
   return new Response('Not Found', { status: 404 });
@@ -64,7 +65,28 @@ assert.equal((await get('/firmware/latest?board=deluxe_2m_w')).status, 502, 'a t
 reset(); broken = true;
 assert.equal((await get('/firmware/latest?board=deluxe_2m_w')).status, 502, 'GitHub is down');
 assert.equal(store.size, 0, 'a failure was cached');
+// GitHub answers, but not with the file: no word of "no such board", and nothing remembered
+broken = false;
+for (status of [429, 503]) {
+  store = new Map();
+  assert.equal((await get('/firmware/latest?board=deluxe_2m_w')).status, 502, `GitHub says ${status}`);
+  assert.equal(store.size, 1, 'more than the version was cached');
+}
+// a missing file is remembered, for a while
 reset(); gone = true;
-assert.equal((await get(`${F}&from=0&len=5`)).status, 404);
-assert.equal(store.size, 0, 'a missing file was cached');
+for (let i = 0; i < 20; i++) {
+  assert.equal((await get(`${F}&from=0&len=5`)).status, 404);
+  assert.equal((await get('/firmware/latest?board=deluxe_2m_w')).status, 404);
+}
+assert.equal(asked.length, 2, 'GitHub was asked again');
+// invented versions never get to GitHub
+reset();
+for (let i = 0; i < 20; i++) assert.equal((await get(`/firmware/file?board=deluxe_2m_w&version=v1.2.${i}&from=0&len=5`)).status, 404);
+assert.equal(asked.length, 1);
+assert.equal(store.size, 1);
+// a release published while a card is in the middle of the one before
+reset();
+await get(`${F}&from=0&len=5`);
+tag = 'v0.9.1'; store.delete('https://mzpico.com/.firmware-cache/latest');
+assert.equal((await get(`${F}&from=5&len=5`)).status, 200);
 console.log('firmware route: ok');

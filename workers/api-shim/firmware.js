@@ -24,6 +24,7 @@ const MAX_PIECE = 65536;
 const MAX_FILE = 4 * 1024 * 1024;
 const LATEST_TTL = 300;
 const FILE_TTL = 86400;
+const MISSING_TTL = 300;        // "there is no such file" is remembered too, or every such request goes to GitHub
 
 const reply = (body, type, status = 200) => {
   const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
@@ -40,33 +41,44 @@ const reply = (body, type, status = 200) => {
 const fail = (status, text) => reply(`${text}\n`, 'text/plain', status);
 
 // The Cache API under keys of our own: GitHub answers with redirects to signed
-// addresses that expire, which must not be what is cached
+// addresses that expire, which must not be what is cached. load() gives bytes,
+// or null for "there is none", kept as an empty entry; when it throws, nothing
+// is kept
 async function cached(ctx, key, ttl, load) {
   const id = `https://mzpico.com/.firmware-cache/${key}`;
+  let bytes;
   const hit = await caches.default.match(id);
-  if (hit) return new Uint8Array(await hit.arrayBuffer());
-  const bytes = await load();
-  if (bytes) {
-    ctx.waitUntil(caches.default.put(id, new Response(bytes, { headers: { 'Cache-Control': `public, max-age=${ttl}` } })));
+  if (hit) bytes = new Uint8Array(await hit.arrayBuffer());
+  else {
+    bytes = (await load()) ?? new Uint8Array(0);
+    const age = bytes.byteLength ? ttl : MISSING_TTL;
+    ctx.waitUntil(caches.default.put(id, new Response(bytes, { headers: { 'Cache-Control': `public, max-age=${age}` } })));
   }
-  return bytes;
+  return bytes.byteLength ? bytes : null;
 }
+
+class Outdated extends Error {}
 
 // github.com/.../releases/latest redirects to the tag's page. Unlike GitHub's
 // API this has no small limit per address, and Workers share theirs
 async function latestVersion(ctx) {
   const bytes = await cached(ctx, 'latest', LATEST_TTL, async () => {
     const r = await fetch(`${RELEASES}/latest`, { redirect: 'manual' });
+    if (r.status >= 400) throw new Error(`GitHub: ${r.status}`);
     const tag = r.headers.get('Location')?.match(/\/releases\/tag\/([^/?#]+)$/)?.[1] ?? '';
     return VERSION.test(tag) ? new TextEncoder().encode(tag) : null;
   });
   return bytes && new TextDecoder().decode(bytes);
 }
 
-const releaseFile = (ctx, board, version) =>
+// Only the latest release's file is asked for at GitHub; an older one is there
+// as long as the cache has it (a card may be in the middle of it)
+const releaseFile = (ctx, board, version, latest) =>
   cached(ctx, `${version}/${board}`, FILE_TTL, async () => {
+    if (version !== (latest ?? await latestVersion(ctx))) throw new Outdated();
     const r = await fetch(`${RELEASES}/download/${version}/mzpico_${board}_${version}.uf2`);
-    if (!r.ok) return null;
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`GitHub: ${r.status}`);
     const bytes = new Uint8Array(await r.arrayBuffer());
     // a UF2 file is a whole number of 512-byte blocks
     return bytes.byteLength && bytes.byteLength % 512 === 0 && bytes.byteLength <= MAX_FILE ? bytes : null;
@@ -83,7 +95,7 @@ export async function firmware(url, ctx, count) {
     if (url.pathname === '/firmware/latest') {
       const version = await latestVersion(ctx);
       if (!version) return fail(502, 'no release found');
-      const file = await releaseFile(ctx, board, version);
+      const file = await releaseFile(ctx, board, version, version);
       if (!file) return fail(404, 'no file for this board');
       count(['card-fw-check', board]);
       return reply(`${version} ${file.byteLength}\n`, 'text/plain');
@@ -98,7 +110,8 @@ export async function firmware(url, ctx, count) {
       if (from === 0) count(['card-fw-dl', `${board} ${version}`]);
       return reply(file.subarray(from, from + len), 'application/octet-stream');
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof Outdated) return fail(404, 'no such file');
     return fail(502, 'GitHub does not answer');
   }
   return fail(404, 'not found');
