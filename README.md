@@ -411,7 +411,8 @@ stays in the URL fragment and is then remembered in that browser).
   api.mzpico.com, `.mzf` downloads, 5xx errors.
 - **MZPico card:** the api.mzpico.com Worker (`workers/api-shim`) counts into
   the same table after responding: `card-list` folder, `card-dl` title,
-  `card-miss` paths the catalog lacks, `card-country`, `card-devices` (salted
+  `card-miss` paths the catalog lacks, `card-fw-check` and `card-fw-dl` (firmware
+  updates: board asked for, board and version downloaded), `card-country`, `card-devices` (salted
   address hash per day in `visit_log`) and `card-scan` for scanner probes.
 - **Weekly mail** on Mondays 07:00 UTC to `REPORT_TO`; `POST /api/metrics/report`
   with the key sends it on demand; `POST /api/metrics/collect?day=YYYY-MM-DD`
@@ -575,6 +576,27 @@ deploy and nothing else. If the shim itself changes, deploy it with
 `npx wrangler deploy -c workers/api-shim/wrangler.jsonc` (it reads the tree
 from production) and try it locally against staging first:
 `npx wrangler dev -c workers/api-shim/wrangler.jsonc --var CATALOG_ORIGIN:https://staging.mzpico.com`.
+
+### Firmware updates
+
+`GET /firmware/latest?board=…` and `GET /firmware/file?board=…&version=…&from=…&len=…`
+(`workers/api-shim/firmware.js`) hand the files of the latest
+[MZPico-firmware release](https://github.com/MZPico/MZPico-firmware/releases) to
+cards with a Pico W, which speak no TLS and cannot reach GitHub. Published
+releases named `vX.Y.Z` only, no drafts and no pre-releases; a new one is seen within five
+minutes. The files are signed in the firmware's release workflow and checked by
+the card, so this route needs no secret. `npm run test:firmware` tests it
+without a network.
+
+To try a release on a card **before** it is the latest one, publish it on GitHub
+as a *pre-release* and let the server offer it:
+
+```
+npx wrangler deploy -c workers/api-shim/wrangler.jsonc --var FW_PREVIEW:v0.8.0
+```
+
+**Every card that asks is offered that version** until the shim is deployed
+again without `--var`. So do that right after the test, also when it failed.
 
 ## Deployment
 
