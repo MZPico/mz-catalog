@@ -69,7 +69,7 @@ export default {
 
     // firmware update over the air: not the catalog, see firmware.js
     if (url.pathname.startsWith('/firmware/')) {
-      return firmware(url, ctx, (row) => tally(env, ctx, req, [row, ['card-country', country]]));
+      return firmware(url, ctx, (row) => tally(env, ctx, req, [row, ['card-country', country]]), env?.FW_PREVIEW);
     }
 
     if (url.pathname === '/list') {

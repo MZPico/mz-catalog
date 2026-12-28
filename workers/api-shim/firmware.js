@@ -16,6 +16,10 @@
 // request, so a release published in between cannot mix two files.
 // Both answers carry a Content-Length and are never chunked. Errors are a
 // status and a text that does not begin with "v"; the card reads only the body.
+//
+// The variable FW_PREVIEW ("v0.8.0") offers that version instead of the latest
+// release: to try a pre-release's files on this very route before it becomes the
+// latest. EVERY card that asks gets it, so it is not for good (README).
 
 const RELEASES = 'https://github.com/MZPico/MZPico-firmware/releases';
 const BOARD = /^(deluxe|frugal)_(2m|16m)_w$/;          // only a Pico W can ask
@@ -73,8 +77,9 @@ async function latestVersion(ctx) {
 
 // Only the latest release's file is asked for at GitHub; an older one is there
 // as long as the cache has it (a card may be in the middle of it)
-const releaseFile = (ctx, board, version, latest) =>
-  cached(ctx, `${version}/${board}`, FILE_TTL, async () => {
+// A pre-release's files may be replaced: they are kept apart, and not for long
+const releaseFile = (ctx, board, version, latest, preview) =>
+  cached(ctx, `${preview ? 'preview/' : ''}${version}/${board}`, preview ? LATEST_TTL : FILE_TTL, async () => {
     if (version !== (latest ?? await latestVersion(ctx))) throw new Outdated();
     const r = await fetch(`${RELEASES}/download/${version}/mzpico_${board}_${version}.uf2`);
     if (r.status === 404) return null;
@@ -86,16 +91,20 @@ const releaseFile = (ctx, board, version, latest) =>
 
 const number = (s) => (/^\d{1,8}$/.test(s ?? '') ? Number(s) : -1);
 
-/** Answers /firmware/...; count([metric, key]) is called for what is worth counting. */
-export async function firmware(url, ctx, count) {
+/**
+ * Answers /firmware/...; count([metric, key]) is called for what is worth
+ * counting, `offer` is FW_PREVIEW (anything but a release's name: not set).
+ */
+export async function firmware(url, ctx, count, offer) {
+  const preview = VERSION.test(offer ?? '') ? offer : null;
   const q = url.searchParams;
   const board = q.get('board') ?? '';
   if (!BOARD.test(board)) return fail(404, 'no such board');
   try {
     if (url.pathname === '/firmware/latest') {
-      const version = await latestVersion(ctx);
+      const version = preview ?? await latestVersion(ctx);
       if (!version) return fail(502, 'no release found');
-      const file = await releaseFile(ctx, board, version, version);
+      const file = await releaseFile(ctx, board, version, version, !!preview);
       if (!file) return fail(404, 'no file for this board');
       count(['card-fw-check', board]);
       return reply(`${version} ${file.byteLength}\n`, 'text/plain');
@@ -104,7 +113,8 @@ export async function firmware(url, ctx, count) {
       const version = q.get('version') ?? '';
       const from = number(q.get('from')), len = number(q.get('len'));
       if (!VERSION.test(version) || from < 0 || len < 1 || len > MAX_PIECE) return fail(400, 'bad request');
-      const file = await releaseFile(ctx, board, version);
+      const asked = version === preview;
+      const file = await releaseFile(ctx, board, version, asked ? version : undefined, asked);
       if (!file) return fail(404, 'no such file');
       if (from >= file.byteLength) return fail(416, 'past the end');
       if (from === 0) count(['card-fw-dl', `${board} ${version}`]);

@@ -18,9 +18,9 @@ globalThis.fetch = async (url) => {
   if (!gone && url.endsWith(`/download/${tag}/mzpico_deluxe_2m_w_${tag}.uf2`)) return new Response(file);
   return new Response('Not Found', { status: 404 });
 };
-const get = async (path) => {
+const get = async (path, offer) => {
   const waits = [], counted = [];
-  const r = await firmware(new URL(`http://api.mzpico.com${path}`), { waitUntil: (p) => waits.push(p) }, (row) => counted.push(row.join(' ')));
+  const r = await firmware(new URL(`http://api.mzpico.com${path}`), { waitUntil: (p) => waits.push(p) }, (row) => counted.push(row.join(' ')), offer);
   await Promise.all(waits);
   const body = new Uint8Array(await r.arrayBuffer());
   assert.equal(r.headers.get('Content-Length'), String(body.length), path);
@@ -89,4 +89,20 @@ reset();
 await get(`${F}&from=0&len=5`);
 tag = 'v0.9.1'; store.delete('https://mzpico.com/.firmware-cache/latest');
 assert.equal((await get(`${F}&from=5&len=5`)).status, 200);
+// FW_PREVIEW: a pre-release is offered, GitHub is not asked for the latest
+const L = '/firmware/latest?board=deluxe_2m_w', N = '/firmware/file?board=deluxe_2m_w&version=v0.9.1';
+reset(); tag = 'v0.9.1';
+assert.equal((await get(L, 'v0.9.1')).text, `v0.9.1 ${file.length}\n`);
+assert.deepEqual((await get(`${N}&from=16384&len=16384`, 'v0.9.1')).body, file.slice(16384, 32768));
+assert.equal(asked.length, 1);
+assert.ok(asked[0].endsWith('/download/v0.9.1/mzpico_deluxe_2m_w_v0.9.1.uf2'), asked[0]);
+assert.deepEqual([...store.keys()], ['https://mzpico.com/.firmware-cache/preview/v0.9.1/deluxe_2m_w']);
+// switched off again: the latest release, and nothing of the preview
+tag = 'v0.9.0';
+assert.equal((await get(L)).text, `v0.9.0 ${file.length}\n`);
+assert.equal((await get(`${N}&from=0&len=5`)).status, 404, 'the preview is still there');
+// not published yet; and a variable that is no release's name changes nothing
+reset();
+assert.equal((await get(L, 'v0.9.1')).status, 404);
+for (const v of ['', 'latest', 'v0.9.1-rc1', '../v0.9.1', undefined]) assert.equal((await get(L, v)).text, `v0.9.0 ${file.length}\n`, `FW_PREVIEW ${v}`);
 console.log('firmware route: ok');

@@ -588,6 +588,16 @@ minutes. The files are signed in the firmware's release workflow and checked by
 the card, so this route needs no secret. `npm run test:firmware` tests it
 without a network.
 
+To try a release on a card **before** it is the latest one, publish it on GitHub
+as a *pre-release* and let the server offer it:
+
+```
+npx wrangler deploy -c workers/api-shim/wrangler.jsonc --var FW_PREVIEW:v0.8.0
+```
+
+**Every card that asks is offered that version** until the shim is deployed
+again without `--var`. So do that right after the test, also when it failed.
+
 ## Deployment
 
 Cloudflare Workers (static assets) via the git-connected build:
