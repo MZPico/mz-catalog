@@ -1,0 +1,70 @@
+// workers/api-shim/firmware.js without a network: GitHub and the Cache API are
+// stand-ins. Run: npm run test:firmware
+import assert from 'node:assert/strict';
+import { firmware } from '../workers/api-shim/firmware.js';
+
+const file = new Uint8Array(512 * 100).map((_, i) => (i * 7) ^ (i >> 8));
+let store, asked, tag, broken, gone;
+const reset = () => { store = new Map(); asked = []; tag = 'v0.9.0'; broken = false; gone = false; };
+globalThis.caches = { default: {
+  async match(k) { return store.has(k) ? new Response(store.get(k)) : undefined; },
+  async put(k, r) { store.set(k, new Uint8Array(await r.arrayBuffer())); },
+} };
+globalThis.fetch = async (url) => {
+  asked.push(url);
+  if (broken) throw new Error('down');
+  if (url.endsWith('/releases/latest')) return new Response(null, { status: 302, headers: { Location: `https://github.com/MZPico/MZPico-firmware/releases/tag/${tag}` } });
+  if (!gone && url.endsWith(`/download/${tag}/mzpico_deluxe_2m_w_${tag}.uf2`)) return new Response(file);
+  return new Response('Not Found', { status: 404 });
+};
+const get = async (path) => {
+  const waits = [], counted = [];
+  const r = await firmware(new URL(`http://api.mzpico.com${path}`), { waitUntil: (p) => waits.push(p) }, (row) => counted.push(row.join(' ')));
+  await Promise.all(waits);
+  const body = new Uint8Array(await r.arrayBuffer());
+  assert.equal(r.headers.get('Content-Length'), String(body.length), path);
+  if (r.status !== 200) assert.notEqual(String.fromCharCode(body[0]), 'v', `${path}: an error the card would take for a version`);
+  return { status: r.status, body, text: new TextDecoder().decode(body), counted };
+};
+const F = '/firmware/file?board=deluxe_2m_w&version=v0.9.0';
+
+reset();
+let r = await get('/firmware/latest?board=deluxe_2m_w');
+assert.equal(r.text, `v0.9.0 ${file.length}\n`);
+assert.deepEqual(r.counted, ['card-fw-check deluxe_2m_w']);
+assert.equal(asked.length, 2);
+
+// the whole file in pieces: from the cache, counted once
+const got = [];
+let n = 0;
+for (let from = 0; from < file.length; from += 16384) {
+  r = await get(`${F}&from=${from}&len=16384`);
+  assert.equal(r.status, 200);
+  got.push(...r.body);
+  n += r.counted.length;
+}
+assert.deepEqual(new Uint8Array(got), file);
+assert.equal(n, 1);
+assert.equal(asked.length, 2, 'the cache was not used');
+
+// refused without asking GitHub
+for (const p of [`${F}&from=0&len=0`, `${F}&from=0&len=65537`, `${F}&from=-1&len=5`, `${F}&from=0x10&len=5`, `${F}&len=5`,
+  '/firmware/file?board=deluxe_2m_w&version=../x&from=0&len=5', '/firmware/file?board=deluxe_2m_w&version=v0.9.0-rc1&from=0&len=5']) {
+  assert.equal((await get(p)).status, 400, p);
+}
+for (const p of ['/firmware/latest', '/firmware/latest?board=deluxe_2m', '/firmware/latest?board=../../x_2m_w', '/firmware/other?board=deluxe_2m_w']) {
+  assert.equal((await get(p)).status, 404, p);
+}
+assert.equal((await get(`${F}&from=${file.length}&len=5`)).status, 416);
+assert.equal(asked.length, 2);
+
+assert.equal((await get('/firmware/latest?board=frugal_16m_w')).status, 404, 'a variant without a file');
+reset(); tag = 'v0.9.0-rc1';
+assert.equal((await get('/firmware/latest?board=deluxe_2m_w')).status, 502, 'a test version');
+reset(); broken = true;
+assert.equal((await get('/firmware/latest?board=deluxe_2m_w')).status, 502, 'GitHub is down');
+assert.equal(store.size, 0, 'a failure was cached');
+reset(); gone = true;
+assert.equal((await get(`${F}&from=0&len=5`)).status, 404);
+assert.equal(store.size, 0, 'a missing file was cached');
+console.log('firmware route: ok');
