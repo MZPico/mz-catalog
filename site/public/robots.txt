@@ -1,15 +1,3 @@
-# the bots that make a link's preview in a chat: an invite link (?join=) too; they join nothing, a person's click does
-User-agent: Twitterbot
-User-agent: facebookexternalhit
-User-agent: WhatsApp
-User-agent: TelegramBot
-User-agent: Discordbot
-User-agent: Slackbot
-User-agent: Slackbot-LinkExpanding
-User-agent: LinkedInBot
-Allow: /
-Disallow: /net/
-
 User-agent: *
 Allow: /
 Disallow: /net/
