@@ -17,6 +17,8 @@ jobs:
       - run: npm ci
       - name: Validate titles/ against schema
         run: npm run validate
+      - name: Test the card's firmware route
+        run: npm run test:firmware
       - name: Build site (pages + files + manifest.json + search index)
         run: npm run build
       - name: Check build output

@@ -19,7 +19,10 @@
 // failing count can never hold up a card: folders listed, titles downloaded,
 // paths that do not exist, countries, and cards per day through a salted hash
 // of the address kept for that day only (visit_log, cleared by the site's cron).
-// Anything that is not /list or /download is a scanner and only counted as such.
+// GET /firmware/... serves firmware updates and is not legacy: firmware.js.
+//
+// Anything else is a scanner and only counted as such.
+import { firmware } from './firmware.js';
 
 const DEFAULT_ORIGIN = 'https://mzpico.com';
 
@@ -63,6 +66,11 @@ export default {
     const url = new URL(req.url);
     const p = (url.searchParams.get('path') ?? '/').replace(/^\/+/, '').replace(/\/+$/, '');
     const country = req.cf?.country ?? 'XX';
+
+    // firmware update over the air: not the catalog, see firmware.js
+    if (url.pathname.startsWith('/firmware/')) {
+      return firmware(url, ctx, (row) => tally(env, ctx, req, [row, ['card-country', country]]), env?.FW_PREVIEW);
+    }
 
     if (url.pathname === '/list') {
       const map = await legacyMap(origin);
