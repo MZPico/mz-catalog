@@ -4,7 +4,8 @@
 sd:/ and flash:/ of a demo MZPico card filled from the catalog: every title
 shown on the site (web: true) that needs no special machine (no hardware: or
 warp: in its meta.yaml), and Bloxorz, its tape files in sd:/games and its disks in
-sd:/disks. The menu gets Flappy and Bloxorz when they are there. Writes
+sd:/disks. The menu gets Flappy, Nakamoto and Cybernoid when they are there
+(Bloxorz is the disk in drive 1, what F: Floppy disk boots). Writes
 <out>/demo/{sd,flash} and <out>/demo.json (the directories and files, for the
 page to put into the emulator's file system, and a stamp of their content)."""
 import os, sys, json, shutil, re
@@ -31,8 +32,10 @@ for slug in sorted(os.listdir(os.path.join(root, 'titles'))):
         have[name.lower()] = f'sd:/{sub}/{name}'
 
 menu = ['key_b=Basic|@basic', 'key_e=Explorer|@explorer']
-if 'flappy.mzf' in have: menu.append('key_1=Flappy|' + have['flappy.mzf'])
-if 'bloxorz.dsk' in have: menu.append('key_2=Bloxorz|' + have['bloxorz.dsk'])
+# the menu's own entries: digit keys in this order, for the files that are on the card
+MENU = [('Flappy', 'flappy.mzf'), ('Nakamoto', 'nakamot1.mzf'), ('Cybernoid', 'cyberno.mzf')]
+picks = [(label, have[name]) for label, name in MENU if name in have]
+menu += [f'key_{i}={label}|{path}' for i, (label, path) in enumerate(picks, 1)]
 ini = f"""; MZPico configuration (the demo card of mzpico.com)
 [menu]
 {chr(10).join(menu)}
@@ -70,7 +73,7 @@ open(os.path.join(fl, 'pico_rd.img'), 'wb').write(bytes(65536))
 # the explorer's state (MZX1), as the explorer writes it: it opens in sd:/games, with a few recent launches
 def fixed(t, n): b = t.encode()[:n - 1]; return b + bytes(n - len(b))
 games = sorted(n for n in os.listdir(os.path.join(sd, 'games')))
-recent = [have[k] for k in ('flappy.mzf', 'bloxorz.dsk') if k in have][:8]
+recent = [path for _, path in picks][:8]
 sav = b'MZX1' + fixed('sd:/games', 128) + fixed(games[0] if games else '', 32) + b''.join(fixed(r, 64) for r in recent) + bytes(64 * (8 - len(recent)))
 assert len(sav) == 676
 open(os.path.join(sd, 'mzpico.sav'), 'wb').write(sav)

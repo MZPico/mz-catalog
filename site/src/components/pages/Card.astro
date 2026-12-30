@@ -77,7 +77,8 @@ const productLd = {
       <button type="button" class="btn small" id="live-back">{t.card.liveBack}</button>
       <button type="button" class="btn ghost small" id="live-fresh">{t.card.liveFresh}</button>
     </div>
-    <div class="card-live-row card-live-keys" id="live-keys" hidden></div>
+    <!-- The machine's own keyboard, as in the Studio. -->
+    <div id="live-keys" class="mzkbd card-live-kbd" aria-label={t.studio.keyboard} hidden></div>
     <p class="meta" set:html={t.card.liveHintHtml} />
   </section>
 
@@ -107,6 +108,7 @@ const productLd = {
     import { boot, wake, reset } from '../../lib/mz/emulator';
     import { defaults, toIni, argsOf } from '../../lib/mz/machine';
     import { loadCard, CARD_MENU } from '../../lib/mz/cardfw';
+    import { keyboard } from '../../lib/mz/keyboard';
 
     const root = document.getElementById('live')!;
     const ui = JSON.parse(root.dataset.ui!) as { loading: string; failed: string };
@@ -114,27 +116,7 @@ const productLd = {
     const canvas = $('canvas') as HTMLCanvasElement;
     const status = (text: string) => { $('live-status').textContent = text; $('live-status').hidden = !text; };
 
-    // The keys the card's programs are driven with: [label, code, key, keyCode]
-    const KEYS: [string, string, string, number][] = [
-      ['↑', 'ArrowUp', 'ArrowUp', 38], ['↓', 'ArrowDown', 'ArrowDown', 40], ['←', 'ArrowLeft', 'ArrowLeft', 37], ['→', 'ArrowRight', 'ArrowRight', 39],
-      ['Enter', 'Enter', 'Enter', 13], ['Esc', 'Escape', 'Escape', 27],
-      ['F1', 'F1', 'F1', 112], ['F2', 'F2', 'F2', 113], ['F3', 'F3', 'F3', 114], ['F4', 'F4', 'F4', 115], ['F5', 'F5', 'F5', 116],
-      ['E', 'KeyE', 'e', 69], ['S', 'KeyS', 's', 83], ['B', 'KeyB', 'b', 66], ['1', 'Digit1', '1', 49], ['2', 'Digit2', '2', 50],
-      ['F', 'KeyF', 'f', 70], ['M', 'KeyM', 'm', 77], ['R', 'KeyR', 'r', 82], ['T', 'KeyT', 't', 84],
-    ];
-    const send = (type: string, k: [string, string, string, number]) =>
-      canvas.dispatchEvent(new KeyboardEvent(type, { code: k[1], key: k[2], keyCode: k[3], which: k[3], bubbles: true, cancelable: true } as KeyboardEventInit));
-    for (const k of KEYS) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'btn small'; b.textContent = k[0];
-      let since = 0, held = false;
-      const down = (e: Event) => { e.preventDefault(); if (held) return; held = true; since = performance.now(); b.classList.add('down'); send('keydown', k); };
-      // a tap is shorter than the machine's keyboard scan: the key stays down a moment
-      const up = (e: Event) => { e.preventDefault(); if (!held) return; held = false; setTimeout(() => { b.classList.remove('down'); send('keyup', k); }, Math.max(0, 90 - (performance.now() - since))); };
-      b.addEventListener('pointerdown', down);
-      for (const type of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(type, up);
-      $('live-keys').appendChild(b);
-    }
+    keyboard($('live-keys'), canvas);
 
     // The MZ-800 the card sits in: the usual one, the card switched on.
     const machine = { ...defaults(), card: { connected: true, mzpicoMode: true, readonly: false } };
