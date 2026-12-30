@@ -469,6 +469,16 @@ export const en = {
     deluxeAlt: 'MZPico Deluxe board inserted in an MZ-800',
     deluxeHtml: (href: string) =>
       `<b>Deluxe board</b> — the full-featured build: level shifters for guaranteed 5&nbsp;V safety, microSD slot, I2S sound card, fits the MZ-800 upper slot rails, and takes a Pico&nbsp;W for WiFi and cloud storage. <a href="${href}" rel="noopener">KiCad design →</a>`,
+    // the live demo: the card's firmware in the browser emulator (components/pages/Card.astro)
+    liveH2: "Try it in your browser",
+    liveLead: "This is the card’s real firmware, not a recording: the boot menu, the explorer and the settings are the programs the card runs, answered by the card’s own code inside an emulated MZ-800. The card is a demo one: its SD card holds programs from this archive, the WiFi network is made up, and nothing you change is kept.",
+    liveStart: "Switch the machine on",
+    liveBack: "Back to the menu",
+    liveFresh: "Fresh card",
+    liveLoading: "loading…",
+    liveFailed: "could not start",
+    liveHintHtml: "Click the screen and use the keyboard, or the keys below. In the menu a letter or a digit picks an entry; <kbd>E</kbd> opens the explorer, <kbd>S</kbd> the settings. Explorer: arrows, <kbd>Enter</kbd>, <kbd>F1</kbd> info, <kbd>F3</kbd> mounts, <kbd>F4</kbd> recent. Settings: arrows, <kbd>Enter</kbd>, <kbd>Esc</kbd>.",
+    liveScreen: "The MZ-800 with the MZPico card",
     startedH2: 'Getting started',
     steps: [
       'Build a board from the open KiCad designs (basic soldering skills are enough), or start with just a Pico on a Frugal PCB.',

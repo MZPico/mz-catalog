@@ -13,6 +13,8 @@ export interface BootOptions {
   /** Directories to create (the card's SD folder, for instance). */
   dirs?: string[];
   audioFrames?: string;
+  /** Environment variables of the emulator (the MZPico card's firmware is switched on by two, see cardfw.ts). */
+  env?: Record<string, string>;
   onStatus?: (text: string) => void;
 }
 
@@ -36,7 +38,7 @@ const win = () => window as unknown as { Module?: Emu; __mzEmuLoaded?: boolean }
 
 /** Boot, or reboot with a different machine. The wasm loads once per page. */
 export async function boot(opts: BootOptions): Promise<void> {
-  const { canvas, version, args, files, dirs = [], audioFrames = '1024', onStatus = () => {} } = opts;
+  const { canvas, version, args, files, dirs = [], audioFrames = '1024', env = {}, onStatus = () => {} } = opts;
   if (win().__mzEmuLoaded) {
     // The runtime cannot be told to start again from scratch, so a different
     // machine means a fresh page context: the caller reloads the frame.
@@ -48,7 +50,9 @@ export async function boot(opts: BootOptions): Promise<void> {
     arguments: args,
     preRun: [() => {
       const M = win().Module as unknown as Emu & { ENV?: Record<string, string> };
-      (globalThis as unknown as { ENV: Record<string, string> }).ENV.SDL_AUDIO_DEVICE_SAMPLE_FRAMES = audioFrames;
+      const ENV = (globalThis as unknown as { ENV: Record<string, string> }).ENV;
+      ENV.SDL_AUDIO_DEVICE_SAMPLE_FRAMES = audioFrames;
+      Object.assign(ENV, env);
       for (const dir of ['/media', ...dirs]) {
         try { if (!M.FS.analyzePath(dir).exists) M.FS.mkdir(dir); } catch { /* already there */ }
       }

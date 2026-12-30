@@ -469,6 +469,16 @@ export const de: Ui = {
     deluxeAlt: 'MZPico-Deluxe-Platine im MZ-800',
     deluxeHtml: (href: string) =>
       `<b>Deluxe-Platine</b> — die Vollausstattung: Pegelwandler für sichere 5&nbsp;V, microSD-Steckplatz, I2S-Soundteil, passt in die oberen Steckplatzschienen des MZ-800 und nimmt einen Pico&nbsp;W für WLAN und Cloud-Speicher auf. <a href="${href}" rel="noopener">KiCad-Entwurf →</a>`,
+    // the live demo: the card's firmware in the browser emulator (components/pages/Card.astro)
+    liveH2: "Im Browser ausprobieren",
+    liveLead: "Das ist die echte Firmware der Karte, keine Aufzeichnung: Startmenü, Explorer und Einstellungen sind die Programme, die die Karte tatsächlich startet, und ihnen antwortet der Code der Karte selbst in einem emulierten MZ-800. Die Karte ist eine Vorführkarte: Auf ihrer SD-Karte liegen Programme aus diesem Archiv, das WLAN ist erfunden, und nichts, was Sie ändern, bleibt erhalten.",
+    liveStart: "Rechner einschalten",
+    liveBack: "Zurück zum Menü",
+    liveFresh: "Neue Karte",
+    liveLoading: "lädt…",
+    liveFailed: "Start fehlgeschlagen",
+    liveHintHtml: "Klicken Sie auf den Bildschirm und benutzen Sie die Tastatur oder die Tasten darunter. Im Menü wählt ein Buchstabe oder eine Ziffer einen Eintrag; <kbd>E</kbd> öffnet den Explorer, <kbd>S</kbd> die Einstellungen. Explorer: Pfeiltasten, <kbd>Enter</kbd>, <kbd>F1</kbd> Info, <kbd>F3</kbd> Laufwerke, <kbd>F4</kbd> zuletzt gestartet. Einstellungen: Pfeiltasten, <kbd>Enter</kbd>, <kbd>Esc</kbd>.",
+    liveScreen: "Der MZ-800 mit der MZPico-Karte",
     startedH2: 'Erste Schritte',
     steps: [
       'Bauen Sie eine Platine nach den offenen KiCad-Entwürfen (Grundkenntnisse im Löten genügen), oder fangen Sie einfach mit einem Pico auf der Frugal-Platine an.',

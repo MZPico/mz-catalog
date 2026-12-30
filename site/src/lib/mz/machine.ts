@@ -105,8 +105,23 @@ export const mediaPath = (id: string) => {
 };
 const file = (id: string) => (id ? mediaPath(id) : '');
 
-/** The ini the emulator reads at start. Only what we actually set. */
-export function toIni(m: Machine): string {
+/** The MZPico card runs its own firmware (cardfw.ts) instead of the emulator's imitation of it. */
+export const firmwareCard = (m: Machine): boolean => m.card.connected && m.card.mzpicoMode;
+
+/** The ini the emulator reads at start. Only what we actually set.
+ *
+ *  `firmware`: the MZPico card is the card's real code, which takes over the
+ *  card's ports itself. The emulated Unicard is then left unplugged, and the
+ *  floppy controller and the Quick Disk are there for the card to put its
+ *  images into (on the machine the card is both of them). */
+export function toIni(m0: Machine, opts: { firmware?: boolean } = {}): string {
+  const fw = !!opts.firmware && firmwareCard(m0);
+  const m: Machine = !fw ? m0 : {
+    ...m0,
+    fdc: { ...m0.fdc, connected: true },
+    qdisk: { ...m0.qdisk, connected: true, type: m0.qdisk.type === 'UNICARD' ? 'STANDARD' : m0.qdisk.type },
+    card: { ...m0.card, connected: false, mzpicoMode: false },
+  };
   const volume = m.sound.on ? '0xffffffff' : '0x00000000';
   const lines = [
     '[FDC]',
@@ -174,8 +189,11 @@ export function mediaOf(m: Machine): string[] {
 }
 
 /** The emulator's command line: a program is injected, everything else just boots. */
-export const argsOf = (m: Machine): string[] => [
+export const argsOf = (m: Machine, opts: { cardMenu?: string } = {}): string[] => [
   '--no-first-run-windows', '--no-save-ini', '--kiosk', '--config', '/mz800emu.ini',
   // The program runs at once, and is what the ROM's own tape load finds too.
-  ...(m.program ? ['--run-mzf', mediaPath(m.program), '--cmthack-autofile', mediaPath(m.program)] : []),
+  ...(m.program ? ['--run-mzf', mediaPath(m.program), '--cmthack-autofile', mediaPath(m.program)]
+    // With the card's firmware and no program of the visitor's, the machine
+    // starts in the card's boot menu, as it does with the card in the slot.
+    : opts.cardMenu && firmwareCard(m) ? ['--run-mzf', opts.cardMenu] : []),
 ];

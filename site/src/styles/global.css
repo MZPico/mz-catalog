@@ -224,6 +224,14 @@ kbd { font-family: var(--mono); background: var(--surface-2); border: 1px solid 
 .feature-list li { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.55rem 0.85rem; }
 .duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
 .duo figure { margin: 0; }
+/* The Card page's live demo: the card's firmware in the emulator. */
+.card-live [hidden] { display: none !important; }
+.card-live-screen { position: relative; background: #000; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; max-width: 760px; }
+.card-live-screen canvas { display: block; width: 100%; height: auto; aspect-ratio: 1392 / 864; outline: none; }
+.card-live-screen > .btn, .card-live-screen > .meta { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.card-live-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0; max-width: 760px; }
+.card-live-keys .btn { min-width: 2.6rem; touch-action: manipulation; }
+.card-live-keys .btn.down { background: var(--accent, #2ea043); color: #000; }
 .duo figcaption { margin-top: 0.5rem; font-size: 0.92rem; color: var(--muted); }
 .duo figcaption b { color: var(--text); }
 ol.steps { max-width: 75ch; padding-left: 1.2rem; }

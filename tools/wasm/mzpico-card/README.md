@@ -55,6 +55,20 @@ Checked natively with firmware v0.8.0 (manager 0ef3315): the 21 screenshots of
 the documentation capture are pixel-identical between this library in process
 and the same code as an external process.
 
+## On the site
+
+- `site/public/play/card/` - the demo card (`make_live_demo.py . site/public/play/card`,
+  with `menu.mzf` from the manager build beside it) as static files.
+- `site/src/lib/mz/cardfw.ts` - fetches the card and lays it out for the
+  emulator: the two environment variables, the directories, the menu program.
+- The Studio: the MZPico card switched on ("Behave as an MZPico") is this
+  firmware; the visitor's files are in `sd:/studio`, and the machine starts in
+  the card's menu when no program was chosen. The emulated Unicard is then
+  left unplugged (`toIni(machine, { firmware: true })`).
+- The Card page: a live demo, started on request.
+- The play pages are unchanged: their MZPico card is still the emulator's own
+  imitation (`mzpico_mode`), which is what BomberNet's network play uses.
+
 ## Known gaps
 
 - The card's floppy and Quick Disk are stand-ins: a mounted image goes to the

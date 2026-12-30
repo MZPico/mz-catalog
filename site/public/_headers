@@ -26,6 +26,15 @@
   Cross-Origin-Embedder-Policy: require-corp
   Cache-Control: no-store
 
+# The Card page has a live demo: the same emulator, started on request.
+/card/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+
+/:lang/card/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+
 /play/*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp

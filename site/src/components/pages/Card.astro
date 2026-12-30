@@ -1,11 +1,19 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { useTranslations, localizePath, type Lang } from '../../i18n';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 interface Props { lang: Lang }
 const { lang } = Astro.props;
 const t = useTranslations(lang);
 const gh = 'https://github.com/MZPico';
+// Content stamp of the emulator build, so a new one is not served from cache.
+const emuVersion = createHash('md5')
+  .update(readFileSync(new URL('../../../public/play/emu/mz800emu.wasm', import.meta.url)))
+  .digest('hex')
+  .slice(0, 8);
+const liveUi = { loading: t.card.liveLoading, failed: t.card.liveFailed };
 const steps = t.card.steps.map((s) =>
   s.replace('{releases}', `${gh}/MZPico-firmware/releases`).replace('{catalog}', localizePath(lang, '/')),
 );
@@ -54,6 +62,25 @@ const productLd = {
     </div>
   </section>
 
+  <!-- The card's own firmware (v0.8.0) in the browser emulator: started only when asked for,
+       the emulator is several megabytes. tools/wasm/mzpico-card, lib/mz/cardfw.ts. -->
+  <section id="live" class="card-live" data-emu={emuVersion} data-ui={JSON.stringify(liveUi)}>
+    <h2>{t.card.liveH2}</h2>
+    <p>{t.card.liveLead}</p>
+    <div class="card-live-screen" id="live-screen">
+      <!-- the id is the one SDL looks for -->
+      <canvas id="canvas" tabindex="0" aria-label={t.card.liveScreen}></canvas>
+      <button type="button" class="btn primary" id="live-start">{t.card.liveStart}</button>
+      <span class="meta" id="live-status" hidden></span>
+    </div>
+    <div class="card-live-row" id="live-acts" hidden>
+      <button type="button" class="btn small" id="live-back">{t.card.liveBack}</button>
+      <button type="button" class="btn ghost small" id="live-fresh">{t.card.liveFresh}</button>
+    </div>
+    <div class="card-live-row card-live-keys" id="live-keys" hidden></div>
+    <p class="meta" set:html={t.card.liveHintHtml} />
+  </section>
+
   <section>
     <h2>{t.card.boardsH2}</h2>
     <div class="duo boards">
@@ -75,4 +102,69 @@ const productLd = {
     </ol>
     <p class="meta" set:html={t.card.docsHtml(gh)} />
   </section>
+
+  <script>
+    import { boot, wake, reset } from '../../lib/mz/emulator';
+    import { defaults, toIni, argsOf } from '../../lib/mz/machine';
+    import { loadCard, CARD_MENU } from '../../lib/mz/cardfw';
+
+    const root = document.getElementById('live')!;
+    const ui = JSON.parse(root.dataset.ui!) as { loading: string; failed: string };
+    const $ = (id: string) => document.getElementById(id)!;
+    const canvas = $('canvas') as HTMLCanvasElement;
+    const status = (text: string) => { $('live-status').textContent = text; $('live-status').hidden = !text; };
+
+    // The keys the card's programs are driven with: [label, code, key, keyCode]
+    const KEYS: [string, string, string, number][] = [
+      ['↑', 'ArrowUp', 'ArrowUp', 38], ['↓', 'ArrowDown', 'ArrowDown', 40], ['←', 'ArrowLeft', 'ArrowLeft', 37], ['→', 'ArrowRight', 'ArrowRight', 39],
+      ['Enter', 'Enter', 'Enter', 13], ['Esc', 'Escape', 'Escape', 27],
+      ['F1', 'F1', 'F1', 112], ['F2', 'F2', 'F2', 113], ['F3', 'F3', 'F3', 114], ['F4', 'F4', 'F4', 115], ['F5', 'F5', 'F5', 116],
+      ['E', 'KeyE', 'e', 69], ['S', 'KeyS', 's', 83], ['B', 'KeyB', 'b', 66], ['1', 'Digit1', '1', 49], ['2', 'Digit2', '2', 50],
+      ['F', 'KeyF', 'f', 70], ['M', 'KeyM', 'm', 77], ['R', 'KeyR', 'r', 82], ['T', 'KeyT', 't', 84],
+    ];
+    const send = (type: string, k: [string, string, string, number]) =>
+      canvas.dispatchEvent(new KeyboardEvent(type, { code: k[1], key: k[2], keyCode: k[3], which: k[3], bubbles: true, cancelable: true } as KeyboardEventInit));
+    for (const k of KEYS) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn small'; b.textContent = k[0];
+      let since = 0, held = false;
+      const down = (e: Event) => { e.preventDefault(); if (held) return; held = true; since = performance.now(); b.classList.add('down'); send('keydown', k); };
+      // a tap is shorter than the machine's keyboard scan: the key stays down a moment
+      const up = (e: Event) => { e.preventDefault(); if (!held) return; held = false; setTimeout(() => { b.classList.remove('down'); send('keyup', k); }, Math.max(0, 90 - (performance.now() - since))); };
+      b.addEventListener('pointerdown', down);
+      for (const type of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(type, up);
+      $('live-keys').appendChild(b);
+    }
+
+    // The MZ-800 the card sits in: the usual one, the card switched on.
+    const machine = { ...defaults(), card: { connected: true, mzpicoMode: true, readonly: false } };
+
+    $('live-start').addEventListener('click', async () => {
+      $('live-start').hidden = true;
+      status(ui.loading);
+      try {
+        const card = await loadCard();
+        await boot({
+          canvas,
+          version: root.dataset.emu!,
+          args: argsOf(machine, { cardMenu: CARD_MENU }),
+          files: [{ path: '/mz800emu.ini', bytes: new TextEncoder().encode(toIni(machine, { firmware: true })) }, ...card.files],
+          dirs: card.dirs,
+          env: card.env,
+          onStatus: (text) => status(text),
+        });
+        $('live-acts').hidden = false;
+        $('live-keys').hidden = false;
+        // Browsers keep the sound clock suspended until the visitor touches the page.
+        for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => wake(), { capture: true });
+        wake();
+        canvas.focus();
+      } catch (e) {
+        status(`${ui.failed}: ${(e as Error)?.message ?? e}`);
+      }
+    });
+    // Reset and the menu again: the card's menu is the machine's program here.
+    $('live-back').addEventListener('click', () => { void reset(true); canvas.focus(); });
+    $('live-fresh').addEventListener('click', () => { location.hash = 'live'; location.reload(); });
+  </script>
 </Base>

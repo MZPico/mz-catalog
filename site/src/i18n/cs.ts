@@ -468,6 +468,16 @@ export const cs: Ui = {
     deluxeAlt: 'Deska MZPico Deluxe zasunutá v MZ-800',
     deluxeHtml: (href: string) =>
       `<b>Deska Deluxe</b> — plná výbava: převodníky úrovní pro jistotu při 5&nbsp;V, slot na microSD, zvuková část I2S, sedí do horních lišt slotu MZ-800 a přijme Pico&nbsp;W pro WiFi a cloudové úložiště. <a href="${href}" rel="noopener">Návrh v KiCadu →</a>`,
+    // the live demo: the card's firmware in the browser emulator (components/pages/Card.astro)
+    liveH2: "Vyzkoušejte ji v prohlížeči",
+    liveLead: "Tohle je skutečný firmware karty, ne záznam: úvodní menu, průzkumník i nastavení jsou programy, které karta opravdu spouští, a odpovídá jim vlastní kód karty uvnitř emulovaného MZ-800. Karta je ukázková: na SD kartě má programy z tohoto archivu, síť WiFi je smyšlená a nic z toho, co změníte, se neuloží.",
+    liveStart: "Zapnout počítač",
+    liveBack: "Zpět do menu",
+    liveFresh: "Nová karta",
+    liveLoading: "načítám…",
+    liveFailed: "nepodařilo se spustit",
+    liveHintHtml: "Klikněte na obrazovku a pište na klávesnici, nebo použijte klávesy pod ní. V menu vybírá položku písmeno nebo číslice; <kbd>E</kbd> otevře průzkumník, <kbd>S</kbd> nastavení. Průzkumník: šipky, <kbd>Enter</kbd>, <kbd>F1</kbd> informace, <kbd>F3</kbd> připojené disky, <kbd>F4</kbd> naposledy spuštěné. Nastavení: šipky, <kbd>Enter</kbd>, <kbd>Esc</kbd>.",
+    liveScreen: "MZ-800 s kartou MZPico",
     startedH2: 'Jak začít',
     steps: [
       'Postavte desku podle otevřených návrhů v KiCadu (stačí základní zkušenost s pájením), nebo začněte jen s Picem na desce Frugal.',

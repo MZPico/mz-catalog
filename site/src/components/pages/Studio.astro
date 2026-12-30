@@ -92,7 +92,8 @@ const ui = {
     import { listFiles, rememberFile, forgetFile, forgetAll } from '../../lib/mz/store';
     import { boot, running, frames, wake, reset as resetMachine, mountFloppy, ejectFloppy, mountQd, protectQd, runMzf,
       cmtInsert, cmtPlay, cmtStop, cmtRecord, cmtHack, cmtState, cmtPlaytime, setMuted, writeFile, readBack } from '../../lib/mz/emulator';
-    import { defaults, toIni, mediaOf, argsOf, mediaPath, type Machine } from '../../lib/mz/machine';
+    import { defaults, toIni, mediaOf, argsOf, mediaPath, firmwareCard, type Machine } from '../../lib/mz/machine';
+    import { loadCard, CARD_MENU } from '../../lib/mz/cardfw';
 
     const drop = document.getElementById('drop')!;
     const ui = JSON.parse(drop.dataset.ui!) as Record<string, any>;
@@ -431,11 +432,17 @@ const ui = {
       status(ui.emuLoading);
       const media = mediaOf(machine).map(fileById).filter(Boolean).map((f) => ({ path: mediaPath(f!.id), bytes: f!.bytes }));
       try {
+        // The MZPico card switched on is the card's own firmware: its demo SD
+        // card with the visitor's files in sd:/studio, and its boot menu on
+        // the screen when no program was chosen.
+        const card = firmwareCard(machine) ? await loadCard(files) : null;
         await boot({
           canvas: $('canvas') as HTMLCanvasElement,
           version: EMU_VERSION,
-          args: argsOf(machine),
-          files: [{ path: '/mz800emu.ini', bytes: new TextEncoder().encode(toIni(machine)) }, ...media],
+          args: argsOf(machine, { cardMenu: CARD_MENU }),
+          files: [{ path: '/mz800emu.ini', bytes: new TextEncoder().encode(toIni(machine, { firmware: true })) }, ...media, ...(card?.files ?? [])],
+          dirs: card?.dirs,
+          env: card?.env,
           // No /media/sd here: the emulator creates the card's SD root itself, with
           // its runtime files. An empty one fails its runtime check and the card
           // (and its NET service) stays unplugged.
@@ -457,7 +464,8 @@ const ui = {
     }
 
 
-    $('emu-reset').addEventListener('click', () => resetMachine(!!machine.program));
+    // with the card's firmware a reset lands in the card's menu, as on the machine
+    $('emu-reset').addEventListener('click', () => resetMachine(!!machine.program || firmwareCard(machine)));
     let muted = false;
     $('emu-mute').addEventListener('click', () => { muted = !muted; setMuted(muted); });
     // The keyboard under the screen, and the data recorder under that.
