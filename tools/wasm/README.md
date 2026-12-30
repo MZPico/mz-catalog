@@ -3,7 +3,8 @@
 Offline, one-time recipe (not part of the site build). Requires Emscripten
 ≥ 6.0 (`~/src/emsdk`), meson, ninja, cmake, and source trees under `~/src/`:
 `SDL3-3.4.14`, `SDL3_image-3.4.4`, `minizip-ng`, `libffi-3.8.0`,
-`glib-2.82.5`, `json-glib-1.10.6`, and the `wasm` branch of mz800emu.
+`glib-2.82.5`, `json-glib-1.10.6`, and the `mzpico-card` branch of mz800emu
+(the `wasm` branch plus the MZPico card bridge).
 
 1. Apply `sdl3-emscripten-audio-buffer.patch` and
    `sdl3-emscripten-host-fullscreen.patch` to the SDL3 tree (the second one
@@ -49,8 +50,12 @@ and routes the comparators through a small adapter that carries them in
 The shipped `mz800emu.{js,wasm,data}` are built from upstream
 [mz800emu](https://github.com/michalhucik/mz800emu) at commit `706a74e5`
 (2026-12-30, five commits after v2.0.9) plus the patches in `patches/`, in order (`git am patches/*.patch`
-on a checkout of that commit reproduces the `wasm` branch, which is also
-published at https://github.com/MZPico/mz800emu/tree/wasm). They contain the
+on a checkout of that commit reproduces the `mzpico-card` branch, which is also
+published at https://github.com/MZPico/mz800emu/tree/mzpico-card; its first 32
+patches are the `wasm` branch). The last four are the MZPico card bridge: the
+card's own firmware answers ports 0x50/0x51 when the build links its code
+(`-DMZ_MZPICO_CARD_LIB`, see `mzpico-card/README.md`), which the shipped build
+does. They contain the
 Emscripten port (main loop, GLES 3.0 context, no curl/version check,
 screen-upload changes, ImGui backend tweaks), `--kiosk`,
 `--cmthack-autofile`, the 8255 PA7/556 cursor-timer fix, a

@@ -1,7 +1,7 @@
 From a8c13cde86ab09b6c4a618e6e5a0adf7837419bf Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 13:31:56 +0200
-Subject: [PATCH 09/32] Add --kiosk (no hotkeys/context menu) for embedded use
+Subject: [PATCH 09/36] Add --kiosk (no hotkeys/context menu) for embedded use
 
 Rebased onto upstream main (after v2.0.9): the 8253 channel 0 init this commit also
 carried is now done by upstream's --run-mzf bootstrap.

@@ -1,7 +1,7 @@
 From fa58715c3656d47a1ce21bc254cec4f7130e4b99 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Tue, 15 Sep 2026 09:28:13 +0200
-Subject: [PATCH 23/32] Unicard: MZPico explorer extensions so the MZPico
+Subject: [PATCH 23/36] Unicard: MZPico explorer extensions so the MZPico
  menu/explorer run in the emulator
 
 In [UNICARD] mzpico_mode: LISTVOL (0x90, "sd:"), GETCONFIG (0x92, [menu]

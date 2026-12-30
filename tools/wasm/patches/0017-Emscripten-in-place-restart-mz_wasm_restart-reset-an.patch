@@ -1,7 +1,7 @@
 From e7d5ea6571975da81211c3d67229bc4740498d5b Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 19:00:06 +0200
-Subject: [PATCH 17/32] Emscripten: in-place restart (mz_wasm_restart) - reset
+Subject: [PATCH 17/36] Emscripten: in-place restart (mz_wasm_restart) - reset
  and re-run --run-mzf
 
 Exported to the embedding page so a restart keeps the browser's

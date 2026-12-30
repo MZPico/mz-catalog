@@ -1,7 +1,7 @@
 From 9bb4755ddc32f64053199ba03910c1269fca009c Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 13:07:44 +0200
-Subject: [PATCH 07/32] Video: palette LUT conversion and persistent GL texture
+Subject: [PATCH 07/36] Video: palette LUT conversion and persistent GL texture
  for the emulator screen
 
 ---

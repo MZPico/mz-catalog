@@ -1,7 +1,7 @@
 From 07ea312d3021b6642e80eb08b0fadb1f579dca04 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 13:16:52 +0200
-Subject: [PATCH 08/32] Emscripten: skip per-frame GL state backup/restore in
+Subject: [PATCH 08/36] Emscripten: skip per-frame GL state backup/restore in
  the ImGui GL3 backend
 
 ---

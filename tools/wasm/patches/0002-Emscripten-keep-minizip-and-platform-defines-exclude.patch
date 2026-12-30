@@ -1,7 +1,7 @@
 From daf2df35527f6b6f69f89ef954c4e7c4da36d3ad Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 09:58:37 +0200
-Subject: [PATCH 02/32] Emscripten: keep minizip and platform defines, exclude
+Subject: [PATCH 02/36] Emscripten: keep minizip and platform defines, exclude
  only curl/GL/zlib find
 
 ---

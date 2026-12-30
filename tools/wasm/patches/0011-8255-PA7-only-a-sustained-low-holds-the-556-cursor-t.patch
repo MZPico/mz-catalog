@@ -1,7 +1,7 @@
 From bea7ddacb59641a7236b14a07c9725141df4b518 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 15:08:11 +0200
-Subject: [PATCH 11/32] 8255 PA7: only a sustained low holds the 556 cursor
+Subject: [PATCH 11/36] 8255 PA7: only a sustained low holds the 556 cursor
  timer in reset
 
 The emulator reset the cursor-blink timer on every port A write with

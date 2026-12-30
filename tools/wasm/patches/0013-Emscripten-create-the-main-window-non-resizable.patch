@@ -1,7 +1,7 @@
 From 60e220dc0006f47c2cb6ede6e6a33fa12b82a350 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 16:10:44 +0200
-Subject: [PATCH 13/32] Emscripten: create the main window non-resizable
+Subject: [PATCH 13/36] Emscripten: create the main window non-resizable
 
 SDL's Emscripten backend reacts to every browser resize event on a
 resizable window by shrinking the canvas drawing buffer to the canvas'

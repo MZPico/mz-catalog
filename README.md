@@ -200,8 +200,9 @@ stub libraries: `tools/wasm/`.
 The emulator source changes (Emscripten main loop, GLES 3.0 context, no
 curl/version check, palette-LUT screen upload into a persistent
 texture, ImGui backend without per-frame GL state queries, `--kiosk`)
-are published on the `wasm` branch of the MZPico fork,
-<https://github.com/MZPico/mz800emu/tree/wasm>, and mirrored as a patch
+and the MZPico card bridge (the card's own firmware inside the emulator,
+`tools/wasm/mzpico-card/`) are published on the `mzpico-card` branch of the
+MZPico fork, <https://github.com/MZPico/mz800emu/tree/mzpico-card>, and mirrored as a patch
 series against upstream in `tools/wasm/patches/` (base commit named in
 `tools/wasm/README.md`) — the complete corresponding source for the
 shipped binaries.
