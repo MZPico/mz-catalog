@@ -53,8 +53,10 @@ document.getElementById('reload').onclick = () => location.reload();
 const wake = () => { try { window.Module.SDL3.audioContext.resume(); } catch (e) { /* not up yet */ } };
 for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, wake);
 (async () => {
-  const man = await (await fetch('demo.json')).json();
-  const get = async (p) => { const r = await fetch(p); if (!r.ok) throw new Error(p + ': ' + r.status); return new Uint8Array(await r.arrayBuffer()); };
+  // the list is always asked for anew; its stamp goes on every file of the card, so a changed card is never read from the browser's cache
+  const man = await (await fetch('demo.json', { cache: 'no-store' })).json();
+  const CARD = man.stamp;
+  const get = async (p) => { const r = await fetch(p + '?v=' + CARD); if (!r.ok) throw new Error(p + ': ' + r.status); return new Uint8Array(await r.arrayBuffer()); };
   const blobs = await Promise.all(man.files.map(async (p) => [p, await get(p)]));
   const menu = await get('menu.mzf');
   window.Module = {

@@ -6,7 +6,7 @@ shown on the site (web: true) that needs no special machine (no hardware: or
 warp: in its meta.yaml), and Bloxorz, its tape files in sd:/games and its disks in
 sd:/disks. The menu gets Flappy and Bloxorz when they are there. Writes
 <out>/demo/{sd,flash} and <out>/demo.json (the directories and files, for the
-page to put into the emulator's file system)."""
+page to put into the emulator's file system, and a stamp of their content)."""
 import os, sys, json, shutil, re
 
 root, out = sys.argv[1], sys.argv[2]
@@ -79,5 +79,11 @@ dirs, files = [], []
 for base, ds, fs in os.walk(D):
     for d in sorted(ds): dirs.append(os.path.relpath(os.path.join(base, d), out))
     for f in sorted(fs): files.append(os.path.relpath(os.path.join(base, f), out))
-json.dump({'dirs': sorted(dirs), 'files': sorted(files)}, open(os.path.join(out, 'demo.json'), 'w'))
+# stamp of the card's content (and of the menu program beside it): the page asks for every file with it,
+# so a changed card is never read from the browser's cache
+import hashlib
+h = hashlib.md5()
+for f in sorted(files) + [n for n in ('menu.mzf',) if os.path.isfile(os.path.join(out, n))]:
+    h.update(f.encode()); h.update(open(os.path.join(out, f), 'rb').read())
+json.dump({'stamp': h.hexdigest()[:8], 'dirs': sorted(dirs), 'files': sorted(files)}, open(os.path.join(out, 'demo.json'), 'w'))
 print(len(files), 'files,', sum(os.path.getsize(os.path.join(out, f)) for f in files) // 1024, 'KB')
