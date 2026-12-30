@@ -1,7 +1,7 @@
-From 32033df0d1493475d6828a0cc5f69a2b3af8f14b Mon Sep 17 00:00:00 2001
+From 642175fe649673a5486da23ce48de57a8c1c4d06 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Sat, 31 Oct 2026 16:57:36 +0100
-Subject: [PATCH 34/35] Emscripten: the tape deck, driven from the page
+Subject: [PATCH 26/32] Emscripten: the tape deck, driven from the page
 
 Three more media ops put the virtual CMT in the host page's hands:
 CMT_INSERT opens a tape by its extension (and can start it at once),
@@ -14,10 +14,10 @@ what the deck is doing.
  1 file changed, 36 insertions(+), 1 deletion(-)
 
 diff --git a/src/emulator/mzarch/mzarch.c b/src/emulator/mzarch/mzarch.c
-index 7edc30a..4fed259 100644
+index d65c584d..442a6f4a 100644
 --- a/src/emulator/mzarch/mzarch.c
 +++ b/src/emulator/mzarch/mzarch.c
-@@ -1130,6 +1130,9 @@ enum {
+@@ -2167,6 +2167,9 @@ enum {
      MZWASM_MEDIA_RESET,          /* arg = 1 to run the --run-mzf program again */
      MZWASM_MEDIA_TAPE,           /* path = the MZF the ROM's tape load reads (empty = empty deck) */
      MZWASM_MEDIA_RUN_MZF,        /* path = an MZF to reset into and run, as --run-mzf does */
@@ -27,7 +27,7 @@ index 7edc30a..4fed259 100644
  };
  
  static volatile int g_mzwasm_media_op = MZWASM_MEDIA_NONE;
-@@ -1139,7 +1142,7 @@ static char g_mzwasm_media_path[MZWASM_MEDIA_PATH_MAX];
+@@ -2176,7 +2179,7 @@ static char g_mzwasm_media_path[MZWASM_MEDIA_PATH_MAX];
  
  EMSCRIPTEN_KEEPALIVE int mz_wasm_media_request(int op, int arg, const char *path)
  {
@@ -36,7 +36,7 @@ index 7edc30a..4fed259 100644
      if (__atomic_load_n(&g_mzwasm_media_status, __ATOMIC_SEQ_CST) == 1) return 1;
      g_mzwasm_media_arg = arg;
      g_mzwasm_media_path[0] = 0;
-@@ -1157,6 +1160,21 @@ EMSCRIPTEN_KEEPALIVE int mz_wasm_media_status(void)
+@@ -2194,6 +2197,21 @@ EMSCRIPTEN_KEEPALIVE int mz_wasm_media_status(void)
      return __atomic_load_n(&g_mzwasm_media_status, __ATOMIC_SEQ_CST);
  }
  
@@ -58,8 +58,8 @@ index 7edc30a..4fed259 100644
  /** What is in drive 0..3 right now, so the page can show it after a reload. */
  EMSCRIPTEN_KEEPALIVE const char *mz_wasm_fdd_path(int drive)
  {
-@@ -1200,6 +1218,23 @@ static void mzarch_wasm_media_service(int op)
-             g_mzarch_main.reset_request = true;
+@@ -2239,6 +2257,23 @@ static void mzarch_wasm_media_service(int op)
+             g_atomic_int_set(&g_mzarch_main.reset_request_hint, 1);
              APP_MUTEX_UNLOCK(g_mzarch_main.reset_request_mutex);
              break;
 +        case MZWASM_MEDIA_CMT_INSERT:
@@ -82,6 +82,3 @@ index 7edc30a..4fed259 100644
          default:
              ok = 0;
              break;
--- 
-2.43.0
-

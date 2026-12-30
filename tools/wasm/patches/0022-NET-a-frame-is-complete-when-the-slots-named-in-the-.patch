@@ -1,7 +1,7 @@
-From 5f53ff009365b5b150a6e22cce327cce2c403a15 Mon Sep 17 00:00:00 2001
+From eda81f8b5bee87bc6998b3d03b5b5b1fb69838af Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Mon, 14 Sep 2026 16:22:01 +0200
-Subject: [PATCH 29/35] NET: a frame is complete when the slots named in the
+Subject: [PATCH 22/32] NET: a frame is complete when the slots named in the
  start message (mask) have sent input, not every slot of the room (rooms with
  several players per device have fewer devices than slots)
 
@@ -11,7 +11,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  1 file changed, 5 insertions(+), 3 deletions(-)
 
 diff --git a/src/emulator/hw-generic/unicard/unimgr_net.c b/src/emulator/hw-generic/unicard/unimgr_net.c
-index 41dfe45..620ef7d 100644
+index 41dfe458..620ef7dc 100644
 --- a/src/emulator/hw-generic/unicard/unimgr_net.c
 +++ b/src/emulator/hw-generic/unicard/unimgr_net.c
 @@ -157,6 +157,7 @@ typedef struct {
@@ -57,6 +57,3 @@ index 41dfe45..620ef7d 100644
              return 0;
  
          case cmdN_READY:
--- 
-2.43.0
-

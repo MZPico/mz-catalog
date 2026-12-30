@@ -1,7 +1,7 @@
-From 7bcbc48bd15973f6676bbcdd31e7da696f2a07fa Mon Sep 17 00:00:00 2001
+From b1a9c68e02b8b092e9482297032c71d7ef84f8e5 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 11:55:07 +0200
-Subject: [PATCH 06/35] Emscripten: optional frame-rate meter
+Subject: [PATCH 06/32] Emscripten: optional frame-rate meter
  (MZ_WASM_SPEED_METER) for browser profiling
 
 ---
@@ -9,13 +9,13 @@ Subject: [PATCH 06/35] Emscripten: optional frame-rate meter
  1 file changed, 12 insertions(+)
 
 diff --git a/src/iface/iface_video.h b/src/iface/iface_video.h
-index 56c35c5..2d960dc 100644
+index 76ad47ed..04e8e97f 100644
 --- a/src/iface/iface_video.h
 +++ b/src/iface/iface_video.h
-@@ -8,6 +8,10 @@
- #include "emulator.h"
+@@ -9,6 +9,10 @@
  #include "display.h"
  #include "emulator/emulator_measuring.h"
+ #include "videorec/videorec.h"
 +#ifdef __EMSCRIPTEN__
 +#include <emscripten.h>
 +#include <stdio.h>
@@ -23,7 +23,7 @@ index 56c35c5..2d960dc 100644
  
  typedef struct iface_video_callbacks_t
  {
-@@ -78,6 +82,14 @@ static inline bool iface_video_get_redraw_full_screen_request(void)
+@@ -84,6 +88,14 @@ static inline bool iface_video_get_redraw_full_screen_request(void)
  
  static inline void iface_video_framebuffer_screen_done(uint8_t *pixels)
  {
@@ -38,6 +38,3 @@ index 56c35c5..2d960dc 100644
  #if 0
      while (1)
      {
--- 
-2.43.0
-

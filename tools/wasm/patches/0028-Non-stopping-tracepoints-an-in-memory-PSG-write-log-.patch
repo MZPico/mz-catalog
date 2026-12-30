@@ -1,0 +1,2329 @@
+From 7ad5699968e38191b7a10eb2e0bc893d6bab24a0 Mon Sep 17 00:00:00 2001
+From: Martin Matyas <martin.matyas@gmail.com>
+Date: Mon, 2 Nov 2026 15:47:35 +0100
+Subject: [PATCH 28/32] Non-stopping tracepoints, an in-memory PSG write log
+ and a VRAM hash
+
+A client that only observes a point (every interrupt, every game tick) paid a
+breakpoint stop, a round trip and the pause loop's 20 ms sleep per event. New
+pipe commands (and MCP tools emu_*):
+
+- tracepoint_add(addr, regs, mem, vram_hash, vram_len) / tracepoint_clear(id) /
+  tracepoint_read(max) / tracepoint_config(capacity, on_full): a tracepoint records the
+  requested registers, memory ranges and VRAM CRC-32s with cycles, ticks and
+  frame into a bounded buffer before the instruction at addr executes, and
+  the emulation runs on. Checked after the breakpoint check in the hot loop
+  (one byte load + branch when unused); a breakpoint at the same address stops
+  first and the record is taken when the instruction executes; an instruction
+  re-entered after a pause is never recorded twice.
+- psg_log_start / psg_log_read / psg_log_stop: every byte written to the
+  SN76489 with its GDG time (the tracepoints' time base), cycles and frame.
+- vram_hash(len): zlib CRC-32 of the four VRAM planes (default 8000 bytes,
+  the 320x200 screen), also inside tracepoint records.
+- Full buffers pause the emulation (run answers stopped_by "trace_full")
+  before anything is lost; on_full "drop" drops and reports overflow and the
+  dropped count. Existing commands are unchanged.
+
+Tests: tests/mcp/test_tracepoints.c (module + commands against a fake
+machine), tests/mcp/test_trace_pipe.py (the real binary), a wrapper case in
+test_mcp_server_stdio.py; docs in docs/*/mcp-server/tools-overview.md.
+
+Rebased onto upstream main (after v2.0.9): the commands were trace_add, trace_clear,
+trace_read and trace_config; upstream now has its own trace_read (Trace
+Suite pages), so the four are named tracepoint_* (MCP tools
+emu_tracepoint_*).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/cz/mcp-server/tools-overview.md        |  31 ++
+ docs/en/mcp-server/tools-overview.md        |  96 +++++
+ mcp-server/mcp_server.py                    | 134 ++++++
+ src/emulator/debugger/tracepoints.c         | 447 ++++++++++++++++++++
+ src/emulator/debugger/tracepoints.h         | 209 +++++++++
+ src/emulator/debugger/tracepoints_machine.c |  94 ++++
+ src/emulator/emulator.h                     |   3 +-
+ src/emulator/hw-generic/psg/psg.c           |   8 +
+ src/emulator/mcp/dispatch.c                 | 374 ++++++++++++++++
+ src/emulator/mzarch/mzarch.c                |  15 +
+ tests/mcp/CMakeLists.txt                    |  87 ++++
+ tests/mcp/test_dispatch.c                   |   6 +-
+ tests/mcp/test_mcp_server_stdio.py          |  44 ++
+ tests/mcp/test_trace_pipe.py                | 172 ++++++++
+ tests/mcp/test_tracepoints.c                | 272 ++++++++++++
+ tests/mcp/test_tracepoints_machine_stub.c   |  32 ++
+ tests/mcp/test_tracepoints_machine_stub.h   |  20 +
+ 17 files changed, 2042 insertions(+), 2 deletions(-)
+ create mode 100644 src/emulator/debugger/tracepoints.c
+ create mode 100644 src/emulator/debugger/tracepoints.h
+ create mode 100644 src/emulator/debugger/tracepoints_machine.c
+ create mode 100644 tests/mcp/test_trace_pipe.py
+ create mode 100644 tests/mcp/test_tracepoints.c
+ create mode 100644 tests/mcp/test_tracepoints_machine_stub.c
+ create mode 100644 tests/mcp/test_tracepoints_machine_stub.h
+
+diff --git a/docs/cz/mcp-server/tools-overview.md b/docs/cz/mcp-server/tools-overview.md
+index 3b31b682..20aaf46a 100644
+--- a/docs/cz/mcp-server/tools-overview.md
++++ b/docs/cz/mcp-server/tools-overview.md
+@@ -100,6 +100,14 @@ dokumentu [Resources overview](resources-overview.md).
+ | `emu_screenshot_series_start` | ano (vytváří soubory) | Série snímků: PNG každého změněného emulovaného snímku (oblast, měřítko, ořez, only_changed, frames, max_files) |
+ | `emu_screenshot_series_stop` | ne | Ukončí sérii snímků, standardně počká na zápis všech snímků |
+ | `emu_screenshot_series_status` | ne | Stav série snímků (sledované snímky, soubory, nezměněné, složka, důvod konce) |
++| `emu_tracepoint_add` | ne | Nezastavující tracepoint: zaznamená registry / paměť / hash VRAM na adrese, nezastaví |
++| `emu_tracepoint_clear` | ne | Odstraní jeden tracepoint nebo všechny (i s buffrovanými záznamy) |
++| `emu_tracepoint_read` | ne | Vybere buffrované záznamy tracepointů (přetečení hlášeno) |
++| `emu_tracepoint_config` | ne | Kapacita bufferu tracepointů a politika při zaplnění (pause / drop), stav |
++| `emu_psg_log_start` | ne | Spustí PSG write log v paměti (každý bajt do SN76489 s časem) |
++| `emu_psg_log_read` | ne | Vybere zalogované zápisy do PSG |
++| `emu_psg_log_stop` | ne | Zastaví PSG write log |
++| `emu_vram_hash` | ne | CRC-32 (zlib) čtyř VRAM rovin |
+ | `emu_profiler_start` | ne | Start CPU profileru (hot-path overhead) |
+ | `emu_profiler_stop` | ne | Stop profileru (data zachována) |
+ | `emu_profiler_reset` | ne | Vynuluje agregátor profileru |
+@@ -1932,6 +1940,29 @@ Bez argumentů. Vrací `active` (snímá), `writing` (soubory se ještě
+ zapisují), `frames_seen`, `files`, `unchanged`, `dir`, `stop_reason`
+ (`Stopped`, `Frame count reached`, `File limit reached`, `Error`, za běhu
+ prázdný) a `last_error`.
++## Nezastavující tracepointy, PSG write log, hash VRAM
++
++Tracepoint zaznamená snapshot do omezeného bufferu a emulace běží dál (na
++rozdíl od breakpointu); klient vybírá záznamy hromadně. Pipe příkazy:
++`tracepoint_add`, `tracepoint_clear`, `tracepoint_read`, `tracepoint_config`, `psg_log_start`,
++`psg_log_read`, `psg_log_stop`, `vram_hash` (implementace
++`src/emulator/debugger/tracepoints.c`; podrobný popis parametrů a sémantiky
++v anglické verzi `docs/en/mcp-server/tools-overview.md`).
++
++- Časové značky: `cycles` (CPU `total_cycles`, 32 bitů, jako
++  `emu_get_raster_pos`), `ticks` (GDG pixel clock od startu, 64 bitů, 5 na
++  T-stav), `frame` (dokončené snímky).
++- Záznam vzniká **před** provedením instrukce na adrese; breakpoint na téže
++  adrese zastaví dřív a záznam vznikne po rozběhnutí (vidí změny klienta);
++  jedna instrukce se nikdy nezaznamená dvakrát. Zápis do PSG s `ticks <=`
++  `ticks` záznamu proběhl před jeho instrukcí.
++- Plný buffer: `on_full: "pause"` (výchozí) emulaci pozastaví dřív, než by se
++  záznam ztratil (`emu_run` vrátí `stopped_by: "trace_full"`);
++  `on_full: "drop"` záznamy zahodí a spočítá (`overflow`, `dropped` v
++  `tracepoint_read` / `psg_log_read`). Nic se neztratí potichu.
++- `emu_vram_hash`: CRC-32 (`zlib.crc32`) každé VRAM roviny I-IV, bajty
++  0..`len`-1 (výchozí 8000 = obrazovka 320x200, stejné bajty jako
++  `emu_region_read` regiony 8..11).
+ 
+ ## Profiler tools
+ 
+diff --git a/docs/en/mcp-server/tools-overview.md b/docs/en/mcp-server/tools-overview.md
+index 34130c4d..556eba95 100644
+--- a/docs/en/mcp-server/tools-overview.md
++++ b/docs/en/mcp-server/tools-overview.md
+@@ -100,6 +100,14 @@ documented separately in [Resources overview](resources-overview.md).
+ | `emu_screenshot_series_start` | yes (creates files) | Frame series: a PNG of every changed emulated frame (area, scale, crop, only_changed, frames, max_files) |
+ | `emu_screenshot_series_stop` | no | Stop the frame series, by default wait until all frames are written |
+ | `emu_screenshot_series_status` | no | Frame series status (frames seen, files, unchanged, folder, stop reason) |
++| `emu_tracepoint_add` | no | Non-stopping tracepoint: records registers / memory / VRAM hash at an address, does not stop |
++| `emu_tracepoint_clear` | no | Remove one tracepoint or all (with the buffered records) |
++| `emu_tracepoint_read` | no | Remove and return the buffered tracepoint records (overflow reported) |
++| `emu_tracepoint_config` | no | Tracepoint buffer capacity and full policy (pause / drop), state |
++| `emu_psg_log_start` | no | Start the in-memory PSG write log (every SN76489 byte with its time) |
++| `emu_psg_log_read` | no | Remove and return the logged PSG writes |
++| `emu_psg_log_stop` | no | Stop the PSG write log |
++| `emu_vram_hash` | no | CRC-32 (zlib) of the four VRAM planes |
+ | `emu_profiler_start` | no | Start CPU profiler (hot-path overhead) |
+ | `emu_profiler_stop` | no | Stop profiler (data preserved) |
+ | `emu_profiler_reset` | no | Clear profiler aggregator |
+@@ -1995,6 +2003,94 @@ No arguments. Returns `active` (capturing), `writing` (files still being
+ written), `frames_seen`, `files`, `unchanged`, `dir`, `stop_reason`
+ (`Stopped`, `Frame count reached`, `File limit reached`, `Error`, empty
+ while running) and `last_error`.
++## Non-stopping tracepoints, PSG write log, VRAM hash
++
++A breakpoint stops the emulation, and a client that only wants to *observe*
++a point (every interrupt, every game tick) pays a stop, a round trip and the
++pause loop's sleep per event. A **tracepoint** records a snapshot into a
++bounded buffer and lets the emulation run on; the client collects the
++records in bulk. Pipe commands: `tracepoint_add`, `tracepoint_clear`, `tracepoint_read`,
++`tracepoint_config`, `psg_log_start`, `psg_log_read`, `psg_log_stop`,
++`vram_hash` (implementation: `src/emulator/debugger/tracepoints.c`).
++
++Time stamps (records and PSG writes):
++
++- `cycles` - the CPU's `total_cycles` (32 bits, the counter
++  `emu_get_raster_pos` reports; wraps at 2^32 ~ 20 emulated minutes),
++- `ticks` - the GDG pixel-clock time since start (64 bits, monotonic; 5 per
++  T-state on the MZ-800; the time base of the GUI's PSG TSV log),
++- `frame` - completed frames (the counter `run(frames)` counts).
++
++A record is taken **before** the instruction at its address executes. When
++a breakpoint is at the same address, the breakpoint stops first and the
++record is taken when the instruction really executes after the resume (so
++it sees the client's changes made in the pause); re-entering an instruction
++after any pause never records it twice. A PSG write's `ticks` is the end of
++its I/O cycle (wait states included): a write with `ticks <=` a record's
++`ticks` happened before that record's instruction. Tracepoints add one byte
++load and a branch per instruction when none is defined.
++
++**Full buffers** (default 64 MiB of records, 1 Mi PSG writes): with
++`on_full: "pause"` (default) the emulation pauses before a record would be
++lost and `emu_run` answers `stopped_by: "trace_full"` (`complete: false`):
++read the buffer and run on. With `on_full: "drop"` records that do not fit
++are dropped and counted; `tracepoint_read` / `psg_log_read` report `overflow`
++and `dropped` (since the previous read). Nothing is dropped silently.
++
++### `emu_tracepoint_add`
++
++Args: `addr` (0..65535); `regs` (list of register names as
++`emu_get_registers`: AF BC DE HL AF_ BC_ DE_ HL_ IX IY SP PC WZ IR);
++`mem` (list of `[addr, len]`, CPU view through the current banking without
++side effects, as `emu_mem_read`; up to 16 ranges, 64 KB in all; a range
++wraps at 0xFFFF); `vram_hash` (bool: the planes' CRC-32s, as
++`emu_vram_hash`); `vram_len` (bytes per plane, default 8000). Up to 64
++tracepoints; several may share an address. Returns `{"id", "addr",
++"record_bytes"}`.
++
++### `emu_tracepoint_clear`
++
++`id`: remove that tracepoint (its buffered records stay); no `id`: remove
++all, with the buffered records and the overflow state. Returns
++`{"cleared": n}`.
++
++### `emu_tracepoint_read`
++
++Removes and returns up to `max` records (default 10000, 1..100000), oldest
++first. Record: `{"id", "addr", "cycles", "ticks", "frame", "regs": {name:
++value}, "mem": [hex string per range], "vram_crc32": [4]}` (`regs`, `mem`,
++`vram_crc32` only when requested). Also returns `count`, `pending` (left in
++the buffer), `overflow`, `dropped`, `total` (records taken since
++`tracepoint_clear`), `capacity`, `on_full`.
++
++### `emu_tracepoint_config`
++
++`capacity` (bytes; 0 / absent = keep) and `on_full` (`"pause"` /
++`"drop"`); without arguments it only reports. Returns the buffer state and
++`tracepoints: [{"id", "addr", "hits"}]`.
++
++### `emu_psg_log_start` / `emu_psg_log_read` / `emu_psg_log_stop`
++
++Every byte the CPU writes to the SN76489 (MZ-800 port 0xF2), recorded in
++memory. `psg_log_start` clears the log and starts it (`capacity` in
++records, `on_full` as above). `psg_log_read` (`max`, default 100000)
++removes and returns `writes: [[ticks, cycles, frame, value, channel], ...]`
++(`cycles` = `ticks` / the CPU clock divider, as `total_cycles` is only
++synchronised between instructions; `channel` = PSG mask, mono = 1) with
++`pending`, `overflow`, `dropped`, `total`, `active`. `psg_log_stop` stops
++recording; the logged writes stay readable.
++
++### `emu_vram_hash`
++
++The CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320, initial value and
++final XOR 0xFFFFFFFF: Python's `zlib.crc32`) of each VRAM plane I, II, III,
++IV, bytes 0..`len`-1 (default 8000 = the 320x200 screen: 40 bytes a row,
++bit 0 = the leftmost pixel; the bytes `emu_region_read` returns for regions
++8..11). Returns `{"crc32": [4], "len"}`. MZ-800 only. A client compares a
++reference render with four CRCs per screen instead of reading 32 KB; why a
++hash and not the compressed planes: the hash is 16 bytes a record and costs
++~50 us per screen in the emulator, Python computes the same value from its
++own planes at C speed, and only a screen that differs needs the full read.
+ 
+ ## Profiler tools
+ 
+diff --git a/mcp-server/mcp_server.py b/mcp-server/mcp_server.py
+index fd0cc10f..9df99dfa 100644
+--- a/mcp-server/mcp_server.py
++++ b/mcp-server/mcp_server.py
+@@ -5813,6 +5813,140 @@ async def emu_videorec_status() -> str:
+ # EVENT subscribe pro profiler aktualizace je V1.D / V2.
+ 
+ 
++
++# === Non-stopping tracepoints, PSG write log, VRAM hash ==================
++# (src/emulator/debugger/tracepoints.h). A tracepoint records and does NOT
++# stop the emulation; records are collected in bulk with emu_tracepoint_read.
++
++
++def _tp_call_result(resp: dict, name: str) -> str:
++    if not resp.get("success", False):
++        return json.dumps({"error": resp.get("error", name + " failed")})
++    return json.dumps(_data_or_error(resp))
++
++
++@mcp.tool()
++async def emu_tracepoint_add(addr: int, regs: Optional[list[str]] = None,
++                        mem: Optional[list[list[int]]] = None,
++                        vram_hash: bool = False, vram_len: int = 8000) -> str:
++    """Add a non-stopping tracepoint: every time the instruction at ``addr``
++    is about to execute, the emulator appends a record to a buffer and goes
++    on running (usable together with breakpoints and ``emu_run``).
++
++    Args:
++        addr: execution address 0..65535.
++        regs: register names to record (as ``emu_get_registers``: AF BC DE
++            HL AF_ BC_ DE_ HL_ IX IY SP PC WZ IR).
++        mem: memory ranges ``[[addr, len], ...]`` to record (CPU view through
++            the current banking, no side effects; 16 ranges, 64 KB in all).
++        vram_hash: also record the CRC-32 of the four VRAM planes
++            (see ``emu_vram_hash``).
++        vram_len: bytes hashed per plane (1..8192, default 8000).
++
++    Returns:
++        JSON ``{"id": int, "addr": int, "record_bytes": int}``.
++    """
++    data: dict[str, Any] = {"addr": addr, "vram_hash": vram_hash, "vram_len": vram_len}
++    if regs: data["regs"] = regs
++    if mem: data["mem"] = mem
++    return _tp_call_result(await _send_request("tracepoint_add", data), "tracepoint_add")
++
++
++@mcp.tool()
++async def emu_tracepoint_clear(id: int = 0) -> str:
++    """Remove tracepoint ``id``, or (id 0) all tracepoints together with the
++    buffered records and the overflow state.
++
++    Returns:
++        JSON ``{"cleared": int}``.
++    """
++    return _tp_call_result(await _send_request("tracepoint_clear", {"id": id} if id else None), "tracepoint_clear")
++
++
++@mcp.tool()
++async def emu_tracepoint_read(max: int = 10000) -> str:
++    """Remove and return up to ``max`` (1..100000) buffered tracepoint
++    records, oldest first.
++
++    Each record: ``id``, ``addr``, ``cycles`` (CPU total_cycles, 32 bits, as
++    ``emu_get_raster_pos``), ``ticks`` (GDG pixel clock since start, 64 bits;
++    5 per T-state on the MZ-800), ``frame``, ``regs`` {name: value}, ``mem``
++    [hex string per range], ``vram_crc32`` [4] (if requested).
++
++    Returns:
++        JSON ``{"records": [...], "count", "pending", "overflow", "dropped",
++        "total", "capacity", "on_full"}``. ``overflow``/``dropped``: records
++        lost since the previous read (never silently).
++    """
++    return _tp_call_result(await _send_request("tracepoint_read", {"max": max}), "tracepoint_read")
++
++
++@mcp.tool()
++async def emu_tracepoint_config(capacity: int = 0, on_full: str = "") -> str:
++    """Configure the tracepoint buffer and report its state.
++
++    Args:
++        capacity: buffer size in bytes (0 = keep; default 64 MiB).
++        on_full: ``"pause"`` (default: the emulation pauses with
++            ``stopped_by: "trace_full"`` before a record would be lost) or
++            ``"drop"`` (records that do not fit are dropped and counted);
++            empty = keep.
++
++    Returns:
++        JSON buffer state + ``tracepoints`` [{id, addr, hits}].
++    """
++    data: dict[str, Any] = {}
++    if capacity: data["capacity"] = capacity
++    if on_full: data["on_full"] = on_full
++    return _tp_call_result(await _send_request("tracepoint_config", data or None), "tracepoint_config")
++
++
++@mcp.tool()
++async def emu_psg_log_start(capacity: int = 0, on_full: str = "pause") -> str:
++    """Start (and clear) the in-memory PSG write log: every byte the CPU
++    writes to the SN76489 with its time.
++
++    Args:
++        capacity: records (0 = default 1048576).
++        on_full: ``"pause"`` (default) or ``"drop"``, as ``emu_tracepoint_config``.
++    """
++    data: dict[str, Any] = {"on_full": on_full}
++    if capacity: data["capacity"] = capacity
++    return _tp_call_result(await _send_request("psg_log_start", data), "psg_log_start")
++
++
++@mcp.tool()
++async def emu_psg_log_read(max: int = 100000) -> str:
++    """Remove and return up to ``max`` logged PSG writes, oldest first.
++
++    Returns:
++        JSON ``{"writes": [[ticks, cycles, frame, value, channel], ...],
++        "count", "pending", "overflow", "dropped", "total", "active"}``.
++        ``ticks`` is the tracepoints' time base (a write with ticks <= a
++        record's ticks happened before that record's instruction);
++        ``cycles`` = ticks / the CPU clock divider; ``channel`` = PSG mask
++        (mono = 1).
++    """
++    return _tp_call_result(await _send_request("psg_log_read", {"max": max}), "psg_log_read")
++
++
++@mcp.tool()
++async def emu_psg_log_stop() -> str:
++    """Stop the PSG write log; the logged writes stay readable."""
++    return _tp_call_result(await _send_request("psg_log_stop"), "psg_log_stop")
++
++
++@mcp.tool()
++async def emu_vram_hash(len: int = 8000) -> str:
++    """CRC-32 (zlib.crc32) of each MZ-800 VRAM plane I..IV, bytes 0..len-1
++    (default 8000 = the 320x200 screen; the bytes ``emu_region_read``
++    returns for regions 8..11). Read while paused for a consistent picture.
++
++    Returns:
++        JSON ``{"crc32": [4 ints], "len": int}``.
++    """
++    return _tp_call_result(await _send_request("vram_hash", {"len": len}), "vram_hash")
++
+ @mcp.tool()
+ async def emu_profiler_start() -> str:
+     """Start CPU profiler recording (per-function call counts and
+diff --git a/src/emulator/debugger/tracepoints.c b/src/emulator/debugger/tracepoints.c
+new file mode 100644
+index 00000000..0c58a75d
+--- /dev/null
++++ b/src/emulator/debugger/tracepoints.c
+@@ -0,0 +1,447 @@
++/*
++ * File:   tracepoints.c
++ *
++ * Non-stopping tracepoints, the in-memory PSG write log and the VRAM hash
++ * (see tracepoints.h for the semantics). The machine access goes through
++ * the tp_machine_* functions (tracepoints_machine.c in the emulator, a stub
++ * in the unit tests), so this file has no emulator dependencies.
++ *
++ * ----------------------------- License -------------------------------------
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * ---------------------------------------------------------------------------
++ */
++
++#include "tracepoints.h"
++
++#include <string.h>
++#include <glib.h>
++
++volatile uint8_t g_tracepoints_hot = 0;
++uint8_t g_tracepoint_map[65536];
++volatile uint8_t g_tp_psg_log_active = 0;
++
++/* record header: u32 len, u16 id, u16 addr, u32 cycles, u32 frame, u64 ticks,
++ * u8 nregs, u8 nmem, u8 flags, u8 0; then nregs x (u8 id, u16 value), nmem x
++ * (u16 addr, u32 len, bytes), flags bit 0: 4 x u32 VRAM CRC-32 */
++#define TP_HDR 28
++#define TP_FLAG_VRAM 1
++
++/* PSG log: the pause is requested this many records before the end (an OTIR
++ * writes up to 256 bytes before the hot loop sees the request) */
++#define TP_PSG_RESERVE 1024
++
++typedef struct {
++    int       id;
++    st_TP_DEF def;
++    uint32_t  hits;
++    size_t    rec_size;
++} st_TP_POINT;
++
++static struct {
++    GMutex      mutex;
++    st_TP_POINT points[TP_MAX_POINTS];
++    int         npoints;
++    int         next_id;
++    size_t      max_rec;            /* the largest record of the defined points */
++    /* the trace buffer: records in buf[head..tail) */
++    uint8_t    *buf;
++    size_t      alloc, cap, head, tail;
++    uint32_t    nrec;
++    bool        pause_on_full;
++    uint64_t    dropped, total;
++    /* one record per executed instruction */
++    bool        last_valid;
++    uint16_t    last_pc;
++    uint64_t    last_ticks;
++    /* the PSG log: psg[phead..ptail) */
++    st_TP_PSG_REC *psg;
++    size_t      palloc, pcap, phead, ptail;
++    bool        ppause_on_full;
++    uint64_t    pdropped, ptotal;
++} g_tp = { .cap = TP_DEFAULT_CAPACITY, .pause_on_full = true, .next_id = 1,
++           .pcap = TP_PSG_DEFAULT_CAPACITY, .ppause_on_full = true };
++
++static volatile uint8_t g_tp_pause_request = 0;
++
++static void _update_hot(void)
++{
++    g_tracepoints_hot = (g_tp.npoints > 0 || g_tp_pause_request) ? 1 : 0;
++}
++
++/* ---------------------------------------------------------------- CRC-32 */
++
++static uint32_t g_crc_table[256];
++static gsize g_crc_init = 0;
++
++static void _crc_init(void)
++{
++    if (g_once_init_enter(&g_crc_init)) {
++        for (uint32_t i = 0; i < 256; i++) {
++            uint32_t c = i;
++            for (int k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
++            g_crc_table[i] = c;
++        }
++        g_once_init_leave(&g_crc_init, 1);
++    }
++}
++
++uint32_t tp_crc32(uint32_t crc, const uint8_t *buf, size_t n)
++{
++    _crc_init();
++    crc = ~crc;
++    for (size_t i = 0; i < n; i++) crc = g_crc_table[(crc ^ buf[i]) & 0xFF] ^ (crc >> 8);
++    return ~crc;
++}
++
++bool tracepoints_vram_hash(uint16_t len, uint32_t out[TP_VRAM_PLANES])
++{
++    if (len == 0 || len > TP_VRAM_PLANE_SIZE) len = TP_VRAM_HASH_LEN;
++    for (int p = 0; p < TP_VRAM_PLANES; p++) {
++        const uint8_t *pl = tp_machine_vram_plane(p);
++        if (!pl) return false;
++        out[p] = tp_crc32(0, pl, len);
++    }
++    return true;
++}
++
++/* ------------------------------------------------------------- the buffer */
++
++static inline void _put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
++static inline void _put32(uint8_t *p, uint32_t v) { _put16(p, (uint16_t)v); _put16(p + 2, (uint16_t)(v >> 16)); }
++static inline void _put64(uint8_t *p, uint64_t v) { _put32(p, (uint32_t)v); _put32(p + 4, (uint32_t)(v >> 32)); }
++static inline uint16_t _get16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
++static inline uint32_t _get32(const uint8_t *p) { return _get16(p) | ((uint32_t)_get16(p + 2) << 16); }
++static inline uint64_t _get64(const uint8_t *p) { return _get32(p) | ((uint64_t)_get32(p + 4) << 32); }
++
++static size_t _rec_size(const st_TP_DEF *d)
++{
++    size_t n = TP_HDR + 3u * d->nregs + (d->vram_hash ? 4u * TP_VRAM_PLANES : 0u);
++    for (int i = 0; i < d->nmem; i++) n += 6u + d->mem_len[i];
++    return n;
++}
++
++static void _update_max_rec(void)
++{
++    g_tp.max_rec = 0;
++    for (int i = 0; i < g_tp.npoints; i++)
++        if (g_tp.points[i].rec_size > g_tp.max_rec) g_tp.max_rec = g_tp.points[i].rec_size;
++}
++
++/* room for n more bytes at tail (compacting / growing up to cap) */
++static uint8_t *_reserve(size_t n)
++{
++    if (g_tp.tail + n <= g_tp.alloc) return g_tp.buf + g_tp.tail;
++    if (g_tp.head > 0) {
++        memmove(g_tp.buf, g_tp.buf + g_tp.head, g_tp.tail - g_tp.head);
++        g_tp.tail -= g_tp.head; g_tp.head = 0;
++        if (g_tp.tail + n <= g_tp.alloc) return g_tp.buf + g_tp.tail;
++    }
++    if (g_tp.tail + n > g_tp.cap) return NULL;
++    size_t na = g_tp.alloc ? g_tp.alloc * 2 : 256u * 1024u;
++    if (na < g_tp.tail + n) na = g_tp.tail + n;
++    if (na > g_tp.cap) na = g_tp.cap;
++    g_tp.buf = g_realloc(g_tp.buf, na);
++    g_tp.alloc = na;
++    return g_tp.buf + g_tp.tail;
++}
++
++static void _record(const st_TP_POINT *tp, uint16_t pc, uint32_t cycles, uint32_t frame, uint64_t ticks)
++{
++    const st_TP_DEF *d = &tp->def;
++    uint8_t *p = _reserve(tp->rec_size);
++    g_tp.total++;
++    if (!p) {
++        g_tp.dropped++;
++        if (g_tp.pause_on_full) g_tp_pause_request = 1;
++        return;
++    }
++    uint8_t *q = p;
++    _put32(q, (uint32_t)tp->rec_size); _put16(q + 4, (uint16_t)tp->id); _put16(q + 6, pc);
++    _put32(q + 8, cycles); _put32(q + 12, frame); _put64(q + 16, ticks);
++    q[24] = d->nregs; q[25] = d->nmem; q[26] = d->vram_hash ? TP_FLAG_VRAM : 0; q[27] = 0;
++    q += TP_HDR;
++    for (int i = 0; i < d->nregs; i++) {
++        q[0] = d->regs[i]; _put16(q + 1, tp_machine_reg(d->regs[i])); q += 3;
++    }
++    for (int i = 0; i < d->nmem; i++) {
++        _put16(q, d->mem_addr[i]); _put32(q + 2, d->mem_len[i]); q += 6;
++        uint16_t a = d->mem_addr[i];
++        for (uint32_t k = 0; k < d->mem_len[i]; k++) *q++ = tp_machine_mem((uint16_t)(a + k));
++    }
++    if (d->vram_hash) {
++        uint32_t crc[TP_VRAM_PLANES] = { 0, 0, 0, 0 };
++        (void)tracepoints_vram_hash(d->vram_len, crc);
++        for (int k = 0; k < TP_VRAM_PLANES; k++) { _put32(q, crc[k]); q += 4; }
++    }
++    g_tp.tail += tp->rec_size;
++    g_tp.nrec++;
++    /* about to be full: pause while the next record still fits (lossless) */
++    if (g_tp.pause_on_full && g_tp.cap - (g_tp.tail - g_tp.head) < g_tp.max_rec)
++        g_tp_pause_request = 1;
++}
++
++/* ---------------------------------------------------------- the hot path */
++
++bool tracepoints_on_instruction(uint16_t pc)
++{
++    if (g_tracepoint_map[pc]) {
++        uint32_t cycles, frame; uint64_t ticks;
++        tp_machine_now(&cycles, &frame, &ticks);
++        g_mutex_lock(&g_tp.mutex);
++        if (!(g_tp.last_valid && g_tp.last_pc == pc && g_tp.last_ticks == ticks)) {
++            g_tp.last_valid = true; g_tp.last_pc = pc; g_tp.last_ticks = ticks;
++            for (int i = 0; i < g_tp.npoints; i++) {
++                if (g_tp.points[i].def.addr == pc) {
++                    g_tp.points[i].hits++;
++                    _record(&g_tp.points[i], pc, cycles, frame, ticks);
++                }
++            }
++        }
++        g_mutex_unlock(&g_tp.mutex);
++    }
++    if (g_tp_pause_request) {
++        g_tp_pause_request = 0;
++        g_mutex_lock(&g_tp.mutex); _update_hot(); g_mutex_unlock(&g_tp.mutex);
++        tp_machine_pause();
++        return true;
++    }
++    return false;
++}
++
++void tracepoints_psg_write(uint8_t value, unsigned channel, uint64_t ticks)
++{
++    /* the CPU's total_cycles is synchronised only between instructions: the
++     * write's CPU time is its GDG time over the clock divider (equal to
++     * total_cycles' count as long as the CPU was not reset) */
++    uint32_t cycles, frame; uint64_t now;
++    tp_machine_now(&cycles, &frame, &now);
++    cycles = (uint32_t)(ticks / tp_machine_cpu_divider());
++    g_mutex_lock(&g_tp.mutex);
++    if (g_tp_psg_log_active) {
++        g_tp.ptotal++;
++        if (g_tp.ptail == g_tp.palloc && g_tp.phead > 0) {
++            memmove(g_tp.psg, g_tp.psg + g_tp.phead, (g_tp.ptail - g_tp.phead) * sizeof(st_TP_PSG_REC));
++            g_tp.ptail -= g_tp.phead; g_tp.phead = 0;
++        }
++        if (g_tp.ptail == g_tp.palloc && g_tp.palloc < g_tp.pcap) {
++            size_t na = g_tp.palloc ? g_tp.palloc * 2 : 4096u;
++            if (na > g_tp.pcap) na = g_tp.pcap;
++            g_tp.psg = g_realloc(g_tp.psg, na * sizeof(st_TP_PSG_REC));
++            g_tp.palloc = na;
++        }
++        if (g_tp.ptail < g_tp.palloc) {
++            st_TP_PSG_REC *r = &g_tp.psg[g_tp.ptail++];
++            r->ticks = ticks; r->cycles = cycles; r->frame = frame;
++            r->value = value; r->channel = (uint8_t)channel;
++        } else {
++            g_tp.pdropped++;
++        }
++        size_t n = g_tp.ptail - g_tp.phead;
++        if (g_tp.ppause_on_full && n + TP_PSG_RESERVE >= g_tp.pcap) {
++            g_tp_pause_request = 1; g_tracepoints_hot = 1;
++        }
++    }
++    g_mutex_unlock(&g_tp.mutex);
++}
++
++/* ------------------------------------------------- configuration, reading */
++
++int tracepoints_add(const st_TP_DEF *def, const char **err)
++{
++    static const char *e_full = "too many tracepoints";
++    static const char *e_regs = "invalid register list";
++    static const char *e_mem = "invalid memory ranges (count or total length)";
++    static const char *e_vram = "this machine has no VRAM planes to hash";
++    if (def->nregs > TP_MAX_REGS) { *err = e_regs; return -1; }
++    for (int i = 0; i < def->nregs; i++) if (def->regs[i] >= TP_MAX_REGS) { *err = e_regs; return -1; }
++    if (def->nmem > TP_MAX_MEM) { *err = e_mem; return -1; }
++    size_t m = 0;
++    for (int i = 0; i < def->nmem; i++) {
++        if (def->mem_len[i] == 0 || def->mem_len[i] > 65536u) { *err = e_mem; return -1; }
++        m += def->mem_len[i];
++    }
++    if (m > TP_MAX_MEM_BYTES) { *err = e_mem; return -1; }
++    if (def->vram_hash && !tp_machine_vram_plane(0)) { *err = e_vram; return -1; }
++    g_mutex_lock(&g_tp.mutex);
++    if (g_tp.npoints >= TP_MAX_POINTS) { g_mutex_unlock(&g_tp.mutex); *err = e_full; return -1; }
++    st_TP_POINT *tp = &g_tp.points[g_tp.npoints++];
++    tp->id = g_tp.next_id++;
++    tp->def = *def;
++    if (tp->def.vram_len == 0 || tp->def.vram_len > TP_VRAM_PLANE_SIZE) tp->def.vram_len = TP_VRAM_HASH_LEN;
++    tp->hits = 0;
++    tp->rec_size = _rec_size(&tp->def);
++    _update_max_rec();
++    g_tracepoint_map[def->addr]++;
++    _update_hot();
++    int id = tp->id;
++    g_mutex_unlock(&g_tp.mutex);
++    return id;
++}
++
++int tracepoints_clear(int id)
++{
++    g_mutex_lock(&g_tp.mutex);
++    int n = 0;
++    if (id <= 0) {
++        n = g_tp.npoints;
++        g_tp.npoints = 0;
++        memset(g_tracepoint_map, 0, sizeof(g_tracepoint_map));
++        g_tp.head = g_tp.tail = 0; g_tp.nrec = 0;
++        g_tp.dropped = 0; g_tp.total = 0;
++        g_tp.last_valid = false;
++    } else {
++        for (int i = 0; i < g_tp.npoints; i++) {
++            if (g_tp.points[i].id == id) {
++                g_tracepoint_map[g_tp.points[i].def.addr]--;
++                memmove(&g_tp.points[i], &g_tp.points[i + 1], (size_t)(g_tp.npoints - i - 1) * sizeof(st_TP_POINT));
++                g_tp.npoints--; n = 1;
++                break;
++            }
++        }
++        if (!n) n = -1;
++    }
++    _update_max_rec();
++    _update_hot();
++    g_mutex_unlock(&g_tp.mutex);
++    return n;
++}
++
++int tracepoints_list(st_TP_DEF *out, int *ids, uint32_t *hits, int max)
++{
++    g_mutex_lock(&g_tp.mutex);
++    int n = g_tp.npoints < max ? g_tp.npoints : max;
++    for (int i = 0; i < n; i++) {
++        if (out) out[i] = g_tp.points[i].def;
++        if (ids) ids[i] = g_tp.points[i].id;
++        if (hits) hits[i] = g_tp.points[i].hits;
++    }
++    g_mutex_unlock(&g_tp.mutex);
++    return n;
++}
++
++void tracepoints_config(size_t capacity, bool pause_on_full)
++{
++    g_mutex_lock(&g_tp.mutex);
++    if (capacity) {
++        if (capacity < 4096) capacity = 4096;
++        /* never below what is buffered now */
++        if (capacity < g_tp.tail - g_tp.head) capacity = g_tp.tail - g_tp.head;
++        if (g_tp.alloc > capacity) {
++            memmove(g_tp.buf, g_tp.buf + g_tp.head, g_tp.tail - g_tp.head);
++            g_tp.tail -= g_tp.head; g_tp.head = 0;
++            g_tp.buf = g_realloc(g_tp.buf, capacity); g_tp.alloc = capacity;
++        }
++        g_tp.cap = capacity;
++    }
++    g_tp.pause_on_full = pause_on_full;
++    g_mutex_unlock(&g_tp.mutex);
++}
++
++static void _status_locked(st_TP_STATUS *st)
++{
++    st->pending = g_tp.nrec; st->dropped = g_tp.dropped; st->overflow = g_tp.dropped != 0;
++    st->total = g_tp.total; st->capacity = g_tp.cap; st->pause_on_full = g_tp.pause_on_full;
++    st->active = g_tp.npoints > 0;
++}
++
++void tracepoints_status(st_TP_STATUS *st)
++{
++    g_mutex_lock(&g_tp.mutex); _status_locked(st); g_mutex_unlock(&g_tp.mutex);
++}
++
++int tracepoints_read(int max, st_TP_RECORD *recs, uint8_t **out_blob, st_TP_STATUS *st)
++{
++    *out_blob = NULL;
++    g_mutex_lock(&g_tp.mutex);
++    _status_locked(st);
++    int n = 0; size_t bytes = 0;
++    while (n < max && (uint32_t)n < g_tp.nrec) {
++        bytes += _get32(g_tp.buf + g_tp.head + bytes);
++        n++;
++    }
++    if (n) {
++        *out_blob = g_malloc(bytes);
++        memcpy(*out_blob, g_tp.buf + g_tp.head, bytes);
++        g_tp.head += bytes; g_tp.nrec -= (uint32_t)n;
++        if (g_tp.head == g_tp.tail) g_tp.head = g_tp.tail = 0;
++    }
++    g_tp.dropped = 0;
++    st->pending = g_tp.nrec;
++    g_mutex_unlock(&g_tp.mutex);
++    const uint8_t *p = *out_blob;
++    for (int i = 0; i < n; i++) {
++        st_TP_RECORD *r = &recs[i];
++        uint32_t len = _get32(p);
++        r->id = _get16(p + 4); r->addr = _get16(p + 6); r->cycles = _get32(p + 8); r->frame = _get32(p + 12);
++        r->ticks = _get64(p + 16); r->nregs = p[24]; r->nmem = p[25]; r->has_vram = (p[26] & TP_FLAG_VRAM) != 0;
++        const uint8_t *q = p + TP_HDR;
++        for (int k = 0; k < r->nregs; k++) { r->reg_id[k] = q[0]; r->reg_val[k] = _get16(q + 1); q += 3; }
++        for (int k = 0; k < r->nmem; k++) {
++            r->mem_addr[k] = _get16(q); r->mem_len[k] = _get32(q + 2); r->mem_data[k] = q + 6;
++            q += 6 + r->mem_len[k];
++        }
++        if (r->has_vram) for (int k = 0; k < TP_VRAM_PLANES; k++) { r->vram_crc[k] = _get32(q); q += 4; }
++        p += len;
++    }
++    return n;
++}
++
++/* ------------------------------------------------------------ PSG log */
++
++void tracepoints_psg_log_start(size_t capacity, bool pause_on_full)
++{
++    g_mutex_lock(&g_tp.mutex);
++    g_tp.pcap = capacity ? (capacity < 2 * TP_PSG_RESERVE ? 2 * TP_PSG_RESERVE : capacity) : TP_PSG_DEFAULT_CAPACITY;
++    if (g_tp.palloc > g_tp.pcap) { g_tp.psg = g_realloc(g_tp.psg, g_tp.pcap * sizeof(st_TP_PSG_REC)); g_tp.palloc = g_tp.pcap; }
++    g_tp.phead = g_tp.ptail = 0; g_tp.pdropped = 0; g_tp.ptotal = 0;
++    g_tp.ppause_on_full = pause_on_full;
++    g_tp_psg_log_active = 1;
++    g_mutex_unlock(&g_tp.mutex);
++}
++
++void tracepoints_psg_log_stop(void)
++{
++    g_mutex_lock(&g_tp.mutex);
++    g_tp_psg_log_active = 0;
++    g_mutex_unlock(&g_tp.mutex);
++}
++
++static void _pstatus_locked(st_TP_STATUS *st)
++{
++    st->pending = (uint32_t)(g_tp.ptail - g_tp.phead); st->dropped = g_tp.pdropped; st->overflow = g_tp.pdropped != 0;
++    st->total = g_tp.ptotal; st->capacity = g_tp.pcap; st->pause_on_full = g_tp.ppause_on_full;
++    st->active = g_tp_psg_log_active != 0;
++}
++
++void tracepoints_psg_log_status(st_TP_STATUS *st)
++{
++    g_mutex_lock(&g_tp.mutex); _pstatus_locked(st); g_mutex_unlock(&g_tp.mutex);
++}
++
++int tracepoints_psg_log_read(int max, st_TP_PSG_REC *out, st_TP_STATUS *st)
++{
++    g_mutex_lock(&g_tp.mutex);
++    _pstatus_locked(st);
++    size_t avail = g_tp.ptail - g_tp.phead;
++    int n = (size_t)max < avail ? max : (int)avail;
++    if (n > 0) memcpy(out, g_tp.psg + g_tp.phead, (size_t)n * sizeof(st_TP_PSG_REC));
++    g_tp.phead += (size_t)(n > 0 ? n : 0);
++    if (g_tp.phead == g_tp.ptail) g_tp.phead = g_tp.ptail = 0;
++    g_tp.pdropped = 0;
++    st->pending = (uint32_t)(g_tp.ptail - g_tp.phead);
++    g_mutex_unlock(&g_tp.mutex);
++    return n;
++}
+diff --git a/src/emulator/debugger/tracepoints.h b/src/emulator/debugger/tracepoints.h
+new file mode 100644
+index 00000000..a0b51f33
+--- /dev/null
++++ b/src/emulator/debugger/tracepoints.h
+@@ -0,0 +1,209 @@
++/*
++ * File:   tracepoints.h
++ *
++ * Non-stopping tracepoints, an in-memory PSG write log and a VRAM hash.
++ *
++ * A tracepoint is an execution address at which the emulator records a
++ * snapshot (the requested registers, memory ranges and optionally a hash of
++ * the VRAM planes) into a bounded buffer and goes on running. A client
++ * (MCP tracepoint_add / tracepoint_read / tracepoint_clear / tracepoint_config) collects the
++ * records in bulk instead of stopping the emulation at a breakpoint for
++ * every event. The PSG write log (psg_log_start / psg_log_read /
++ * psg_log_stop) records every byte written to the SN76489 with its time.
++ *
++ * Time stamps (both buffers):
++ *   - cycles: the CPU's total T-state counter (z80_t.total_cycles, 32 bits,
++ *     the same counter get_raster_pos reports as total_cycles; it wraps at
++ *     2^32, ~20 minutes of emulated time),
++ *   - ticks:  the GDG pixel-clock time since the emulator started (64 bits,
++ *     monotonic; on the MZ-800 one CPU T-state = 5 ticks; the same time base
++ *     as the GUI's PSG TSV write log),
++ *   - frame:  the number of completed frames (g_gdg.total_elapsed.screens).
++ * A tracepoint record is taken before the instruction at its address
++ * executes (ticks = the instruction's start); a PSG record at the I/O write
++ * itself (ticks = the end of the write's I/O cycle, wait states included;
++ * its cycles = ticks / the CPU clock divider, as total_cycles is only
++ * synchronised between instructions). A write with ticks <= a record's ticks
++ * happened before that record's instruction, one with ticks > after it.
++ *
++ * Buffers are bounded. When a buffer is about to fill, the emulation pauses
++ * (stopped_by "trace_full" in run's answer) so the client can drain it and
++ * go on: nothing is lost. With on_full "drop" (tracepoint_config) records that do
++ * not fit are dropped and counted; tracepoint_read / psg_log_read report the
++ * overflow flag and the dropped count - never silently.
++ *
++ * VRAM hash: CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320, initial
++ * value 0xFFFFFFFF, final XOR 0xFFFFFFFF - the zlib / Python zlib.crc32
++ * function) of each of the four MZ-800 VRAM planes I, II, III, IV, bytes
++ * 0..len-1 of each plane (default len 8000 = the 320x200 screen: 40 bytes
++ * per row, bit 0 = leftmost pixel; the same bytes region_read returns for
++ * regions 8..11).
++ *
++ * Threading: the record functions run on the emulator thread (hot loop, PSG
++ * write); the configuration and read functions on the MCP dispatch thread.
++ * One mutex guards the buffers and the tracepoint list.
++ *
++ * ----------------------------- License -------------------------------------
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * ---------------------------------------------------------------------------
++ */
++
++#ifndef TRACEPOINTS_H
++#define TRACEPOINTS_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define TP_MAX_POINTS        64      /**< tracepoints at most */
++#define TP_MAX_REGS          14      /**< registers per tracepoint (z80_reg_t ids 0..13) */
++#define TP_MAX_MEM           16      /**< memory ranges per tracepoint */
++#define TP_MAX_MEM_BYTES     65536   /**< memory bytes per tracepoint record (all ranges) */
++#define TP_VRAM_PLANES       4
++#define TP_VRAM_PLANE_SIZE   8192    /**< bytes in one VRAM plane */
++#define TP_VRAM_HASH_LEN     8000    /**< default hashed bytes per plane (320x200) */
++
++#define TP_DEFAULT_CAPACITY      (64u * 1024u * 1024u)  /**< trace buffer bytes */
++#define TP_PSG_DEFAULT_CAPACITY  (1024u * 1024u)        /**< PSG log records */
++
++/** A tracepoint's definition. */
++typedef struct st_TP_DEF {
++    uint16_t addr;
++    uint8_t  nregs;
++    uint8_t  regs[TP_MAX_REGS];     /**< z80_reg_t ids (0 AF .. 13 IR) */
++    uint8_t  nmem;
++    uint16_t mem_addr[TP_MAX_MEM];  /**< the ranges' start addresses (CPU view, wrapping at 0xFFFF) */
++    uint32_t mem_len[TP_MAX_MEM];   /**< the ranges' lengths (1..65536; all ranges <= TP_MAX_MEM_BYTES) */
++    bool     vram_hash;
++    uint16_t vram_len;              /**< bytes hashed per plane (1..8192) */
++} st_TP_DEF;
++
++/** A decoded tracepoint record (tracepoint_read). Pointers point into a buffer
++ *  owned by the caller of tracepoints_read. */
++typedef struct st_TP_RECORD {
++    uint16_t id;
++    uint16_t addr;
++    uint32_t cycles;
++    uint32_t frame;
++    uint64_t ticks;
++    uint8_t  nregs;
++    uint8_t  reg_id[TP_MAX_REGS];
++    uint16_t reg_val[TP_MAX_REGS];
++    uint8_t  nmem;
++    uint16_t mem_addr[TP_MAX_MEM];
++    uint32_t mem_len[TP_MAX_MEM];
++    const uint8_t *mem_data[TP_MAX_MEM];
++    bool     has_vram;
++    uint32_t vram_crc[TP_VRAM_PLANES];
++} st_TP_RECORD;
++
++/** A PSG write. */
++typedef struct st_TP_PSG_REC {
++    uint64_t ticks;
++    uint32_t cycles;
++    uint32_t frame;
++    uint8_t  value;
++    uint8_t  channel;      /**< PSG channel mask (mono = 1) */
++} st_TP_PSG_REC;
++
++/** Buffer state (tracepoint_read / psg_log_read / tracepoint_config answers). */
++typedef struct st_TP_STATUS {
++    uint32_t pending;      /**< records waiting to be read */
++    bool     overflow;     /**< a record was dropped since the last read */
++    uint64_t dropped;      /**< records dropped since the last read */
++    uint64_t total;        /**< records taken since the buffer was (re)started */
++    size_t   capacity;     /**< bytes (trace) / records (PSG log) */
++    bool     pause_on_full;
++    bool     active;       /**< PSG log: recording */
++} st_TP_STATUS;
++
++/* ---- hot path (emulator thread) --------------------------------------- */
++
++/** non-zero when the hot loop must call tracepoints_on_instruction: some
++ *  tracepoint exists or a pause was requested */
++extern volatile uint8_t g_tracepoints_hot;
++/** per address: the number of tracepoints there */
++extern uint8_t g_tracepoint_map[65536];
++/** non-zero while the PSG write log records */
++extern volatile uint8_t g_tp_psg_log_active;
++
++/**
++ * Before the instruction at pc executes (hot loop, only if g_tracepoints_hot).
++ * Records the tracepoints at pc (once per executed instruction: re-entering
++ * the same instruction after a pause does not record it again).
++ * @return true when the emulation was paused (a buffer is full): the caller
++ *         enters the pause loop and restarts the instruction.
++ */
++bool tracepoints_on_instruction(uint16_t pc);
++
++/** A PSG write (psg_write_byte, emulator thread; only if g_tp_psg_log_active). */
++void tracepoints_psg_write(uint8_t value, unsigned channel, uint64_t ticks);
++
++/* ---- configuration and reading (dispatch thread) ---------------------- */
++
++/** Adds a tracepoint; returns its id (>= 1) or -1 with *err set (static text). */
++int  tracepoints_add(const st_TP_DEF *def, const char **err);
++/** Removes the tracepoint id (id <= 0: all) and, for all, the buffered
++ *  records and the overflow state. Returns the number removed (-1: unknown id). */
++int  tracepoints_clear(int id);
++/** Lists the tracepoints into out (max entries); returns the count. */
++int  tracepoints_list(st_TP_DEF *out, int *ids, uint32_t *hits, int max);
++/** Buffer capacity in bytes (0 = keep) and the full policy. Clears no records. */
++void tracepoints_config(size_t capacity, bool pause_on_full);
++/**
++ * Removes up to max records from the buffer and decodes them into recs.
++ * The records' memory pointers point into *out_blob (caller g_free()s it).
++ * Resets the overflow flag and dropped count (reported in st).
++ * @return the number of records.
++ */
++int  tracepoints_read(int max, st_TP_RECORD *recs, uint8_t **out_blob, st_TP_STATUS *st);
++void tracepoints_status(st_TP_STATUS *st);
++
++/** Starts (and clears) the PSG write log; capacity in records (0 = default). */
++void tracepoints_psg_log_start(size_t capacity, bool pause_on_full);
++/** Stops recording (the buffered writes stay readable). */
++void tracepoints_psg_log_stop(void);
++/** Removes up to max writes into out; resets the overflow state. */
++int  tracepoints_psg_log_read(int max, st_TP_PSG_REC *out, st_TP_STATUS *st);
++void tracepoints_psg_log_status(st_TP_STATUS *st);
++
++/** CRC-32 (zlib) of the VRAM planes' first len bytes; false if the machine has no planes. */
++bool tracepoints_vram_hash(uint16_t len, uint32_t out[TP_VRAM_PLANES]);
++
++/** CRC-32, zlib-compatible: crc = tp_crc32(0, buf, n) continues with tp_crc32(crc, ...). */
++uint32_t tp_crc32(uint32_t crc, const uint8_t *buf, size_t n);
++
++/* ---- the machine (tracepoints_machine.c; a stub in the unit tests) ------ */
++
++uint16_t tp_machine_reg(uint8_t id);
++uint8_t  tp_machine_mem(uint16_t addr);
++/** plane 0..3 (I..IV), NULL if not available */
++const uint8_t *tp_machine_vram_plane(int plane);
++void     tp_machine_now(uint32_t *cycles, uint32_t *frame, uint64_t *ticks);
++/** GDG ticks per CPU T-state (MZ-800: 5) */
++unsigned tp_machine_cpu_divider(void);
++/** pause the emulation with the reason "trace_full" */
++void     tp_machine_pause(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* TRACEPOINTS_H */
+diff --git a/src/emulator/debugger/tracepoints_machine.c b/src/emulator/debugger/tracepoints_machine.c
+new file mode 100644
+index 00000000..1951dcd3
+--- /dev/null
++++ b/src/emulator/debugger/tracepoints_machine.c
+@@ -0,0 +1,94 @@
++/*
++ * File:   tracepoints_machine.c
++ *
++ * The emulator side of tracepoints.c: registers, memory (the CPU view
++ * through the current banking, without side effects, as mem_read), the
++ * VRAM planes (MZ-800), the time stamps and the pause.
++ *
++ * ----------------------------- License -------------------------------------
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ * ---------------------------------------------------------------------------
++ */
++
++#include "main.h"
++
++#include <stdint.h>
++#include <glib.h>
++
++#include "tracepoints.h"
++#include "debugger.h"
++#include "emulator.h"
++#include "mzarch/mzarch.h"
++#include "memory/memory.h"
++#include "hw-generic/gdg/gdgclk.h"
++
++#if MZARCH == 800
++#include "mzarch/mz800/gdg/mz800_gdg.h"
++#include "mzarch/mz800/memory/mz800_memory.h"
++#elif MZARCH == 1500
++#include "mzarch/mz1500/gdg/mz1500_gdg.h"
++#elif MZARCH == 700
++#include "mzarch/mz700/gdg/mz700_gdg.h"
++#endif
++
++uint16_t tp_machine_reg(uint8_t id)
++{
++    return z80_get_reg(g_mzarch_main.cpu, (z80_reg_t)id);
++}
++
++uint8_t tp_machine_mem(uint16_t addr)
++{
++#ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
++    return debugger_memory_read_byte(addr);
++#else
++    (void)addr;
++    return 0;
++#endif
++}
++
++const uint8_t *tp_machine_vram_plane(int plane)
++{
++#if MZARCH == 800
++    switch (plane) {
++        case 0: return g_memory.VRAM;
++        case 1: return &g_memory.VRAM[MEMORY_SIZE_VRAM_BANK];
++        case 2: return g_memory.EXVRAM;
++        case 3: return &g_memory.EXVRAM[MEMORY_SIZE_VRAM_BANK];
++        default: return NULL;
++    }
++#else
++    (void)plane;
++    return NULL;
++#endif
++}
++
++void tp_machine_now(uint32_t *cycles, uint32_t *frame, uint64_t *ticks)
++{
++    *cycles = g_mzarch_main.cpu->total_cycles;
++    *frame = (uint32_t)g_gdg.total_elapsed.screens;
++    *ticks = gdg_get_total_ticks();
++}
++
++unsigned tp_machine_cpu_divider(void)
++{
++    return GDGCLK2CPU_DIVIDER;
++}
++
++void tp_machine_pause(void)
++{
++    g_emulator.pause_reason = EMU_PAUSE_REASON_TRACE_FULL;
++    emulator_pause(true);
++}
+diff --git a/src/emulator/emulator.h b/src/emulator/emulator.h
+index 9235b1a1..6e0d623f 100644
+--- a/src/emulator/emulator.h
++++ b/src/emulator/emulator.h
+@@ -60,8 +60,9 @@ typedef enum en_EMU_PAUSE_REASON
+                                           run_until_tstate s target_ticks). */
+     EMU_PAUSE_REASON_REPLAY_GOTO,    /**< Přehrávání došlo na cílový čas goto
+                                           (replay_request_goto(), replay.h). */
+-    EMU_PAUSE_REASON_STEP_BACK       /**< Krok zpět došel na cílové číslo kroku
++    EMU_PAUSE_REASON_STEP_BACK,      /**< Krok zpět došel na cílové číslo kroku
+                                           (timetravel.h, run_control_stop_at_step_arm()). */
++    EMU_PAUSE_REASON_TRACE_FULL   /**< A tracepoint buffer / the PSG write log is full (tracepoints.h). */
+ } en_EMU_PAUSE_REASON;
+ 
+ /**
+diff --git a/src/emulator/hw-generic/psg/psg.c b/src/emulator/hw-generic/psg/psg.c
+index 5cf213db..5351e96d 100644
+--- a/src/emulator/hw-generic/psg/psg.c
++++ b/src/emulator/hw-generic/psg/psg.c
+@@ -41,6 +41,7 @@
+ 
+ #ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
+ #include "debugger/trace/hwlog.h"
++#include "debugger/tracepoints.h"
+ #include "debugger/bp_event.h"
+ #endif
+ 
+@@ -353,6 +354,13 @@ void psg_write_byte(unsigned channel, uint8_t value)
+     /* HWE: psg:reg_write vyřazený (= IORQ_W na PSG port je expressivnější).
+      * psg:int_pa5 vyřazený - PSG INT je viditelný přes irq:pioz80_b nebo
+      * IRQ_SIG. */
++
++    /* In-memory PSG write log (MCP psg_log_*, tracepoints.h): every byte the
++     * CPU writes, with its time. Default OFF = one byte load + branch. */
++    if (g_tp_psg_log_active)
++    {
++        tracepoints_psg_write(value, g_psg_module.stereo ? channel : PSG_CH_LEFT, total_ticks);
++    }
+ #endif
+ 
+     if (!g_psg_module.stereo)
+diff --git a/src/emulator/mcp/dispatch.c b/src/emulator/mcp/dispatch.c
+index 5956c9c7..1ded342f 100644
+--- a/src/emulator/mcp/dispatch.c
++++ b/src/emulator/mcp/dispatch.c
+@@ -136,6 +136,9 @@
+  * include, takže jde i do testovacího buildu (funkci tam dodá stub). */
+ #include "../snapshot/snapshot.h"
+ 
++/* non-stopping tracepoints, PSG write log, VRAM hash */
++#include "../debugger/tracepoints.h"
++
+ /* PIO 8255 vkbd probe API (fix 0016 / cesta A) dispatch přímo nevolá:
+  * sondu dosednutí ozbrojuje a vyhodnocuje emu vlákno v rámci sekvence
+  * vstupu (hid_script.c, mcp-inbox-fixes), výsledek přijde v
+@@ -713,6 +716,16 @@ static en_MCP_DISPATCH_RESULT _handle_audio_capture_summary(const st_JSONL_MESSA
+ static en_MCP_DISPATCH_RESULT _handle_audio_capture_pcm(const st_JSONL_MESSAGE *req,
+                                                         char **out_response);
+ 
++/* Non-stopping tracepoints, PSG write log, VRAM hash (tracepoints.h) fwd decls */
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_add(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_clear(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_read(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_config(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_psg_log_start(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_psg_log_read(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_psg_log_stop(const st_JSONL_MESSAGE *req, char **out_response);
++static en_MCP_DISPATCH_RESULT _handle_vram_hash(const st_JSONL_MESSAGE *req, char **out_response);
++
+ /* V1.A.7 - Profiler Tools fwd decls */
+ static en_MCP_DISPATCH_RESULT _handle_profiler_start(const st_JSONL_MESSAGE *req,
+                                                       char **out_response);
+@@ -1531,6 +1544,17 @@ static const st_MCP_CMD_MAP_ENTRY g_cmd_map[] = {
+     { "qd_new_image",             DBGAPI_CMD_QD_NEW_IMAGE,            _handle_qd_new_image             },
+     /* Obraz VRAM MZ-800 jako PNG (skládání jako okno VRAM Viewer, jen čtení). Na KONEC tabulky. */
+     { "vram_view_png",            DBGAPI_CMD_STATE_OBSERVE,           _handle_vram_view_png            },
++    /* Non-stopping tracepoints + PSG write log + VRAM hash (tracepoints.h),
++     * at the END of the table (stable positions in hello commands). Local
++     * handlers: the module is thread-safe on its own (no dbgapi round trip). */
++    { "tracepoint_add",               DBGAPI_CMD_NONE,                     _handle_tracepoint_add               },
++    { "tracepoint_clear",             DBGAPI_CMD_NONE,                     _handle_tracepoint_clear             },
++    { "tracepoint_read",         DBGAPI_CMD_NONE,                     _handle_tracepoint_read         },
++    { "tracepoint_config",            DBGAPI_CMD_NONE,                     _handle_tracepoint_config            },
++    { "psg_log_start",           DBGAPI_CMD_NONE,                     _handle_psg_log_start           },
++    { "psg_log_read",            DBGAPI_CMD_NONE,                     _handle_psg_log_read            },
++    { "psg_log_stop",            DBGAPI_CMD_NONE,                     _handle_psg_log_stop            },
++    { "vram_hash",               DBGAPI_CMD_NONE,                     _handle_vram_hash               },
+     /* sentinel */
+     { NULL,              DBGAPI_CMD_NONE,              NULL                  },
+ };
+@@ -2428,6 +2452,7 @@ static en_MCP_DISPATCH_RESULT _handle_run(const st_JSONL_MESSAGE *req,
+                                               stopped_by = "bp_action_saturation"; break;
+             case EMU_PAUSE_REASON_RUN_UNTIL_TICKS:
+                                               stopped_by = "run_until_ticks"; break;
++            case EMU_PAUSE_REASON_TRACE_FULL: stopped_by = "trace_full"; break;
+             default:                          stopped_by = "unknown";    break;
+         }
+         reached = (g_emulator.pause_reason == EMU_PAUSE_REASON_FRAMES);
+@@ -29598,4 +29623,353 @@ static en_MCP_DISPATCH_RESULT _handle_qd_new_image(const st_JSONL_MESSAGE *req,
+ }
+ 
+ 
++
++
++/* ================================================================== */
++/* Non-stopping tracepoints, PSG write log, VRAM hash (tracepoints.h)  */
++/* ================================================================== */
++
++static const char *const g_tp_reg_names[TP_MAX_REGS] = {
++    "AF", "BC", "DE", "HL", "AF_", "BC_", "DE_", "HL_",
++    "IX", "IY", "SP", "PC", "WZ", "IR"
++};
++
++/** true/false (or 0/1) member, default def */
++static bool _tp_obj_bool_or(JsonObject *obj, const char *key, bool def) {
++    if (!obj || !json_object_has_member(obj, key)) return def;
++    JsonNode *n = json_object_get_member(obj, key);
++    if (!n || json_node_get_node_type(n) != JSON_NODE_VALUE) return def;
++    GType t = json_node_get_value_type(n);
++    if (t == G_TYPE_BOOLEAN) return json_node_get_boolean(n) ? true : false;
++    if (t == G_TYPE_INT64) return json_node_get_int(n) != 0;
++    return def;
++}
++
++/** on_full: "pause" (default) / "drop"; returns false for another value */
++static bool _tp_parse_on_full(JsonObject *obj, bool def, bool *out) {
++    *out = def;
++    if (!obj || !json_object_has_member(obj, "on_full")) return true;
++    JsonNode *n = json_object_get_member(obj, "on_full");
++    if (!n || json_node_is_null(n)) return true;
++    if (json_node_get_value_type(n) != G_TYPE_STRING) return false;
++    const char *v = json_node_get_string(n);
++    if (g_strcmp0(v, "pause") == 0) { *out = true; return true; }
++    if (g_strcmp0(v, "drop") == 0) { *out = false; return true; }
++    return false;
++}
++
++static void _tp_status_json(JsonObject *data, const st_TP_STATUS *st) {
++    json_object_set_int_member(data, "pending", st->pending);
++    json_object_set_boolean_member(data, "overflow", st->overflow);
++    json_object_set_int_member(data, "dropped", (gint64)st->dropped);
++    json_object_set_int_member(data, "total", (gint64)st->total);
++    json_object_set_int_member(data, "capacity", (gint64)st->capacity);
++    json_object_set_string_member(data, "on_full", st->pause_on_full ? "pause" : "drop");
++}
++
++/**
++ * @brief `trace_add` - a tracepoint that records and does not stop.
++ *
++ * data: `addr` (0..65535), `regs` (optional array of register names as in
++ * get_registers: AF BC DE HL AF_ BC_ DE_ HL_ IX IY SP PC WZ IR), `mem`
++ * (optional array of [addr, len] pairs, CPU view, len 1..65536, 16 ranges
++ * and 64 KB in all at most), `vram_hash` (optional bool: the CRC-32 of the
++ * VRAM planes, see vram_hash), `vram_len` (optional, bytes per plane).
++ * Each execution of the instruction at addr appends a record (trace_read).
++ * Answer: `id`, `addr`, `record_bytes`.
++ */
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_add(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    if (!data_node || json_node_get_node_type(data_node) != JSON_NODE_OBJECT)
++        return _err_response(req_id, "Invalid parameters", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    JsonObject *obj = json_node_get_object(data_node);
++    gint64 addr = _obj_int_or(obj, "addr", -1);
++    if (addr < 0 || addr > 0xFFFF)
++        return _err_response(req_id, "addr must be 0..65535", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    st_TP_DEF def;
++    memset(&def, 0, sizeof(def));
++    def.addr = (uint16_t)addr;
++    if (json_object_has_member(obj, "regs") && !json_node_is_null(json_object_get_member(obj, "regs"))) {
++        JsonNode *rn = json_object_get_member(obj, "regs");
++        if (json_node_get_node_type(rn) != JSON_NODE_ARRAY)
++            return _err_response(req_id, "regs must be an array of register names", MCP_DISPATCH_INVALID_PARAMS, out_response);
++        JsonArray *ra = json_node_get_array(rn);
++        guint n = json_array_get_length(ra);
++        if (n > TP_MAX_REGS)
++            return _err_response(req_id, "too many registers", MCP_DISPATCH_INVALID_PARAMS, out_response);
++        for (guint i = 0; i < n; i++) {
++            JsonNode *e = json_array_get_element(ra, i);
++            uint8_t id;
++            if (json_node_get_value_type(e) != G_TYPE_STRING || !_parse_reg_name(json_node_get_string(e), &id))
++                return _err_response(req_id, "unknown register name in regs", MCP_DISPATCH_INVALID_PARAMS, out_response);
++            def.regs[def.nregs++] = id;
++        }
++    }
++    if (json_object_has_member(obj, "mem") && !json_node_is_null(json_object_get_member(obj, "mem"))) {
++        JsonNode *mn = json_object_get_member(obj, "mem");
++        if (json_node_get_node_type(mn) != JSON_NODE_ARRAY)
++            return _err_response(req_id, "mem must be an array of [addr, len]", MCP_DISPATCH_INVALID_PARAMS, out_response);
++        JsonArray *ma = json_node_get_array(mn);
++        guint n = json_array_get_length(ma);
++        if (n > TP_MAX_MEM)
++            return _err_response(req_id, "too many memory ranges", MCP_DISPATCH_INVALID_PARAMS, out_response);
++        for (guint i = 0; i < n; i++) {
++            JsonNode *e = json_array_get_element(ma, i);
++            if (json_node_get_node_type(e) != JSON_NODE_ARRAY || json_array_get_length(json_node_get_array(e)) != 2)
++                return _err_response(req_id, "mem must be an array of [addr, len]", MCP_DISPATCH_INVALID_PARAMS, out_response);
++            JsonArray *pr = json_node_get_array(e);
++            gint64 a = json_array_get_int_element(pr, 0), l = json_array_get_int_element(pr, 1);
++            if (a < 0 || a > 0xFFFF || l < 1 || l > 65536)
++                return _err_response(req_id, "mem range out of bounds (addr 0..65535, len 1..65536)", MCP_DISPATCH_INVALID_PARAMS, out_response);
++            def.mem_addr[def.nmem] = (uint16_t)a;
++            def.mem_len[def.nmem] = (uint32_t)l;
++            def.nmem++;
++        }
++    }
++    def.vram_hash = _tp_obj_bool_or(obj, "vram_hash", false);
++    gint64 vl = _obj_int_or(obj, "vram_len", TP_VRAM_HASH_LEN);
++    if (vl < 1 || vl > TP_VRAM_PLANE_SIZE)
++        return _err_response(req_id, "vram_len must be 1..8192", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    def.vram_len = (uint16_t)vl;
++    const char *err = NULL;
++    int id = tracepoints_add(&def, &err);
++    if (id < 0)
++        return _err_response(req_id, err ? err : "trace_add failed", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    size_t bytes = 28u + 3u * def.nregs + (def.vram_hash ? 16u : 0u);
++    for (int i = 0; i < def.nmem; i++) bytes += 6u + def.mem_len[i];
++    JsonObject *data = json_object_new();
++    json_object_set_int_member(data, "id", id);
++    json_object_set_int_member(data, "addr", addr);
++    json_object_set_int_member(data, "record_bytes", (gint64)bytes);
++    return _ok_response(req_id, data, out_response);
++}
++
++/**
++ * @brief `trace_clear` - removes tracepoint `id`, or (no id) all of them
++ * together with the buffered records and the overflow state.
++ * Answer: `cleared` (count).
++ */
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_clear(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    JsonObject *obj = (data_node && json_node_get_node_type(data_node) == JSON_NODE_OBJECT)
++                      ? json_node_get_object(data_node) : NULL;
++    gint64 id = _obj_int_or(obj, "id", 0);
++    int n = tracepoints_clear((int)id);
++    if (n < 0)
++        return _err_response(req_id, "unknown tracepoint id", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    JsonObject *data = json_object_new();
++    json_object_set_int_member(data, "cleared", n);
++    return _ok_response(req_id, data, out_response);
++}
++
++/**
++ * @brief `trace_read` - removes and returns up to `max` (default 10000,
++ * 1..100000) buffered records, oldest first.
++ *
++ * Record: `id` (tracepoint), `addr`, `cycles` (CPU total_cycles, 32 bits),
++ * `ticks` (GDG pixel-clock time, 64 bits), `frame`, `regs` {name: value},
++ * `mem` [hex string per range, in trace_add's order], `vram_crc32` [4]
++ * (if requested). Answer: `records`, `count`, `pending` (left in the
++ * buffer), `overflow` + `dropped` (records lost since the previous read:
++ * on_full "drop", or the client resumed a full buffer without reading),
++ * `total` (records taken since trace_clear), `capacity`, `on_full`.
++ */
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_read(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    JsonObject *obj = (data_node && json_node_get_node_type(data_node) == JSON_NODE_OBJECT)
++                      ? json_node_get_object(data_node) : NULL;
++    gint64 max = _obj_int_or(obj, "max", 10000);
++    if (max < 1 || max > 100000)
++        return _err_response(req_id, "max must be 1..100000", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    st_TP_RECORD *recs = g_new(st_TP_RECORD, max);
++    uint8_t *blob = NULL;
++    st_TP_STATUS st;
++    int n = tracepoints_read((int)max, recs, &blob, &st);
++    JsonArray *arr = json_array_sized_new((guint)n);
++    GString *hex = g_string_sized_new(256);
++    static const char hx[] = "0123456789abcdef";
++    for (int i = 0; i < n; i++) {
++        const st_TP_RECORD *r = &recs[i];
++        JsonObject *o = json_object_new();
++        json_object_set_int_member(o, "id", r->id);
++        json_object_set_int_member(o, "addr", r->addr);
++        json_object_set_int_member(o, "cycles", (gint64)r->cycles);
++        json_object_set_int_member(o, "ticks", (gint64)r->ticks);
++        json_object_set_int_member(o, "frame", (gint64)r->frame);
++        if (r->nregs) {
++            JsonObject *ro = json_object_new();
++            for (int k = 0; k < r->nregs; k++)
++                json_object_set_int_member(ro, g_tp_reg_names[r->reg_id[k]], r->reg_val[k]);
++            json_object_set_object_member(o, "regs", ro);
++        }
++        if (r->nmem) {
++            JsonArray *ma = json_array_sized_new(r->nmem);
++            for (int k = 0; k < r->nmem; k++) {
++                g_string_truncate(hex, 0);
++                for (uint32_t b = 0; b < r->mem_len[k]; b++) {
++                    g_string_append_c(hex, hx[r->mem_data[k][b] >> 4]);
++                    g_string_append_c(hex, hx[r->mem_data[k][b] & 15]);
++                }
++                json_array_add_string_element(ma, hex->str);
++            }
++            json_object_set_array_member(o, "mem", ma);
++        }
++        if (r->has_vram) {
++            JsonArray *va = json_array_sized_new(TP_VRAM_PLANES);
++            for (int k = 0; k < TP_VRAM_PLANES; k++) json_array_add_int_element(va, (gint64)r->vram_crc[k]);
++            json_object_set_array_member(o, "vram_crc32", va);
++        }
++        json_array_add_object_element(arr, o);
++    }
++    g_string_free(hex, TRUE);
++    g_free(blob);
++    g_free(recs);
++    JsonObject *data = json_object_new();
++    json_object_set_array_member(data, "records", arr);
++    json_object_set_int_member(data, "count", n);
++    _tp_status_json(data, &st);
++    return _ok_response(req_id, data, out_response);
++}
++
++/**
++ * @brief `trace_config` - the trace buffer's `capacity` (bytes, optional,
++ * default 64 MiB) and `on_full` ("pause": the emulation pauses with
++ * stopped_by "trace_full" before a record would be lost; "drop": records
++ * that do not fit are dropped and counted). Without parameters it only
++ * reports. Answer: the buffer state (as trace_read) and `tracepoints`
++ * [{id, addr, hits}].
++ */
++static en_MCP_DISPATCH_RESULT _handle_tracepoint_config(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    JsonObject *obj = (data_node && json_node_get_node_type(data_node) == JSON_NODE_OBJECT)
++                      ? json_node_get_object(data_node) : NULL;
++    st_TP_STATUS st;
++    tracepoints_status(&st);
++    gint64 cap = _obj_int_or(obj, "capacity", 0);
++    if (cap < 0 || cap > (gint64)1024 * 1024 * 1024)
++        return _err_response(req_id, "capacity must be 0..1 GiB", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    bool pause_on_full;
++    if (!_tp_parse_on_full(obj, st.pause_on_full, &pause_on_full))
++        return _err_response(req_id, "on_full must be \"pause\" or \"drop\"", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    tracepoints_config((size_t)cap, pause_on_full);
++    tracepoints_status(&st);
++    JsonObject *data = json_object_new();
++    _tp_status_json(data, &st);
++    int ids[TP_MAX_POINTS]; uint32_t hits[TP_MAX_POINTS]; st_TP_DEF defs[TP_MAX_POINTS];
++    int n = tracepoints_list(defs, ids, hits, TP_MAX_POINTS);
++    JsonArray *arr = json_array_new();
++    for (int i = 0; i < n; i++) {
++        JsonObject *o = json_object_new();
++        json_object_set_int_member(o, "id", ids[i]);
++        json_object_set_int_member(o, "addr", defs[i].addr);
++        json_object_set_int_member(o, "hits", hits[i]);
++        json_array_add_object_element(arr, o);
++    }
++    json_object_set_array_member(data, "tracepoints", arr);
++    return _ok_response(req_id, data, out_response);
++}
++
++/**
++ * @brief `psg_log_start` - starts the PSG write log (clears it first):
++ * every byte the CPU writes to the SN76489. `capacity` (records, optional,
++ * default 1048576), `on_full` ("pause" default / "drop", as trace_config).
++ */
++static en_MCP_DISPATCH_RESULT _handle_psg_log_start(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    JsonObject *obj = (data_node && json_node_get_node_type(data_node) == JSON_NODE_OBJECT)
++                      ? json_node_get_object(data_node) : NULL;
++    gint64 cap = _obj_int_or(obj, "capacity", 0);
++    if (cap < 0 || cap > 64 * 1024 * 1024)
++        return _err_response(req_id, "capacity must be 0..67108864 records", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    bool pause_on_full;
++    if (!_tp_parse_on_full(obj, true, &pause_on_full))
++        return _err_response(req_id, "on_full must be \"pause\" or \"drop\"", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    tracepoints_psg_log_start((size_t)cap, pause_on_full);
++    st_TP_STATUS st;
++    tracepoints_psg_log_status(&st);
++    JsonObject *data = json_object_new();
++    json_object_set_boolean_member(data, "active", TRUE);
++    _tp_status_json(data, &st);
++    return _ok_response(req_id, data, out_response);
++}
++
++/**
++ * @brief `psg_log_read` - removes and returns up to `max` (default 100000,
++ * 1..1000000) logged writes, oldest first: `writes` [[ticks, cycles, frame,
++ * value, channel], ...] (ticks: GDG pixel-clock time, the tracepoints'
++ * time base; cycles: CPU total_cycles; channel: PSG mask, mono = 1), and
++ * the buffer state (`pending`, `overflow`, `dropped`, `total`, `active`).
++ */
++static en_MCP_DISPATCH_RESULT _handle_psg_log_read(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    JsonObject *obj = (data_node && json_node_get_node_type(data_node) == JSON_NODE_OBJECT)
++                      ? json_node_get_object(data_node) : NULL;
++    gint64 max = _obj_int_or(obj, "max", 100000);
++    if (max < 1 || max > 1000000)
++        return _err_response(req_id, "max must be 1..1000000", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    st_TP_PSG_REC *w = g_new(st_TP_PSG_REC, max);
++    st_TP_STATUS st;
++    int n = tracepoints_psg_log_read((int)max, w, &st);
++    JsonArray *arr = json_array_sized_new((guint)n);
++    for (int i = 0; i < n; i++) {
++        JsonArray *e = json_array_sized_new(5);
++        json_array_add_int_element(e, (gint64)w[i].ticks);
++        json_array_add_int_element(e, (gint64)w[i].cycles);
++        json_array_add_int_element(e, (gint64)w[i].frame);
++        json_array_add_int_element(e, w[i].value);
++        json_array_add_int_element(e, w[i].channel);
++        json_array_add_array_element(arr, e);
++    }
++    g_free(w);
++    JsonObject *data = json_object_new();
++    json_object_set_array_member(data, "writes", arr);
++    json_object_set_int_member(data, "count", n);
++    json_object_set_boolean_member(data, "active", st.active);
++    _tp_status_json(data, &st);
++    return _ok_response(req_id, data, out_response);
++}
++
++/** @brief `psg_log_stop` - stops recording; the logged writes stay readable. */
++static en_MCP_DISPATCH_RESULT _handle_psg_log_stop(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    tracepoints_psg_log_stop();
++    st_TP_STATUS st;
++    tracepoints_psg_log_status(&st);
++    JsonObject *data = json_object_new();
++    json_object_set_boolean_member(data, "active", FALSE);
++    _tp_status_json(data, &st);
++    return _ok_response(req_id, data, out_response);
++}
++
++/**
++ * @brief `vram_hash` - CRC-32 (zlib.crc32) of each VRAM plane I..IV, bytes
++ * 0..len-1 (`len` optional, default 8000 = the 320x200 screen; 1..8192).
++ * Answer: `crc32` [4], `len`. MZ-800 only. Read while the emulation is
++ * paused (as after run(frames)) for a consistent picture.
++ */
++static en_MCP_DISPATCH_RESULT _handle_vram_hash(const st_JSONL_MESSAGE *req, char **out_response) {
++    int64_t req_id = jsonl_msg_get_req_id(req);
++    JsonNode *data_node = (JsonNode *)jsonl_msg_get_data_node(req);
++    JsonObject *obj = (data_node && json_node_get_node_type(data_node) == JSON_NODE_OBJECT)
++                      ? json_node_get_object(data_node) : NULL;
++    gint64 len = _obj_int_or(obj, "len", TP_VRAM_HASH_LEN);
++    if (len < 1 || len > TP_VRAM_PLANE_SIZE)
++        return _err_response(req_id, "len must be 1..8192", MCP_DISPATCH_INVALID_PARAMS, out_response);
++    uint32_t crc[TP_VRAM_PLANES];
++    if (!tracepoints_vram_hash((uint16_t)len, crc))
++        return _err_response(req_id, "this machine has no VRAM planes to hash", MCP_DISPATCH_EMU_ERROR, out_response);
++    JsonObject *data = json_object_new();
++    JsonArray *a = json_array_sized_new(TP_VRAM_PLANES);
++    for (int k = 0; k < TP_VRAM_PLANES; k++) json_array_add_int_element(a, (gint64)crc[k]);
++    json_object_set_array_member(data, "crc32", a);
++    json_object_set_int_member(data, "len", len);
++    return _ok_response(req_id, data, out_response);
++}
++
+ #endif /* MZ800EMU_CFG_MCP_SERVER_ENABLED */
+diff --git a/src/emulator/mzarch/mzarch.c b/src/emulator/mzarch/mzarch.c
+index b9f87e54..3f333403 100644
+--- a/src/emulator/mzarch/mzarch.c
++++ b/src/emulator/mzarch/mzarch.c
+@@ -77,6 +77,7 @@ static void mzarch_rerun_mzf_after_reset(void);
+ #include "debugger/stack_regions.h"
+ #include "debugger/stack_history.h"
+ #include "debugger/timetravel/timetravel.h"
++#include "debugger/tracepoints.h"
+ #include "debugger/dbgapi_emu.h"
+ #include "debugger/trace/cputrack.h"
+ #include "debugger/trace/ramlog.h"
+@@ -2492,6 +2493,20 @@ void mzarch_main(void)
+                              * skip_bp_at_pc přeskočí BP check, instrukce se vykoná */
+             }
+         }
++
++        /* Non-stopping tracepoints (tracepoints.h): after the breakpoint check,
++         * so a breakpoint at the same address stops first and the record is
++         * taken when the instruction really executes (after the client's
++         * changes in the pause); re-entering the instruction after a pause
++         * does not record it twice. Default OFF = one byte load + branch.
++         * true = a trace buffer is full: pause, then restart the instruction. */
++        if ( g_tracepoints_hot ) {
++            if ( tracepoints_on_instruction ( (uint16_t) g_mzarch_main.instruction_addr )
++                 && EMULATOR_TEST_PAUSED ) {
++                mzzarch_main_do_emulator_paused ( );
++                continue;
++            }
++        }
+ #endif
+ 
+ #if 0
+diff --git a/tests/mcp/CMakeLists.txt b/tests/mcp/CMakeLists.txt
+index 106e27a5..25e622ed 100644
+--- a/tests/mcp/CMakeLists.txt
++++ b/tests/mcp/CMakeLists.txt
+@@ -98,6 +98,8 @@ mz_add_test(mcp_dispatch
+         ${CMAKE_SOURCE_DIR}/src/libs/vram_sim/vram_sim.c
+         ${CMAKE_SOURCE_DIR}/src/libs/vram_sim/vram_sim_modes.c
+         ${CMAKE_SOURCE_DIR}/src/libs/vram_sim/vram_sim_render.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/tracepoints.c
++        test_tracepoints_machine_stub.c
+     LABELS   "standalone;mcp"
+ )
+ 
+@@ -116,6 +118,78 @@ target_link_libraries(test_mcp_dispatch PRIVATE
+ )
+ 
+ 
++# ---------------------------------------------------------------
++# Test 2b: non-stopping tracepoints, PSG write log, VRAM hash
++# ---------------------------------------------------------------
++# src/emulator/debugger/tracepoints.c + its MCP commands in dispatch.c
++# against a fake machine (test_tracepoints_machine_stub.c); the hot loop
++# with the real binary: test_trace_pipe.py below.
++mz_add_test(mcp_tracepoints
++    TYPE     STANDALONE
++    SOURCES
++        test_tracepoints.c
++        test_tracepoints_machine_stub.c
++        test_dispatch_dbgapi_stub.c
++        test_hid_keymap_stub.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mcp/dispatch.c
++        # the same sources dispatch.c needs in the mcp_dispatch test above
++        ${CMAKE_SOURCE_DIR}/src/emulator/hw-generic/unicard/unicard_net_policy.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mcp/hid_keymap.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mcp/jsonl_io.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mcp/cooperation.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mcp/event_bus.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mcp/trap_manager.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/screenshot/screenshot.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/trace/trace_reader.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/audio_analysis.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/trace/ramlog.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/trace/bplog.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/coverage/coverage.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/coverage/coverage_decode.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/coverage/coverage_export.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/memsearch/memsearch.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/run_control/run_log.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/dbgapi_cmd_props.c
++        # device_screenshot (kp80 D4) kóduje PNG
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/png_encode.c
++        # get_devices: jména budičů sběrnice (čistý modul bez závislostí)
++        ${CMAKE_SOURCE_DIR}/src/emulator/hw-generic/devbus/devbus_resolve.c
++        # media_run_mzf device a settings_set CMT/run_mzf_device: zápis kódu
++        # zařízení (čistá část modulu, jen GLib)
++        ${CMAKE_SOURCE_DIR}/src/emulator/mzarch/bootstrap_device.c
++        # pcg_window_*: převody voleb okna PCG Editor a pravidlo úseku (čisté moduly C99)
++        ${CMAKE_SOURCE_DIR}/src/emulator/mzarch/mz1500/gdg/mz1500_pcg_query.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mzarch/mz1500/gdg/mz1500_pcg_view.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/mzarch/mz1500/gdg/mz1500_pcg_screen.c
++        # cg_*: převody voleb a textové výstupy znakového generátoru (čisté moduly C99)
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/cg/cg_query.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/cg/cg_screen.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/cg/cg_glyph.c
++        # cg_chars_write: množina znaků a úseky dávky zápisu
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/cg/cg_edit.c
++        # vram_view_png: skládání obrazu VRAM MZ-800 (čisté moduly C99)
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/vram_view/vram_view.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/vram_view/vram_view_regs.c
++        ${CMAKE_SOURCE_DIR}/src/libs/vram_sim/vram_sim.c
++        ${CMAKE_SOURCE_DIR}/src/libs/vram_sim/vram_sim_modes.c
++        ${CMAKE_SOURCE_DIR}/src/libs/vram_sim/vram_sim_render.c
++        ${CMAKE_SOURCE_DIR}/src/emulator/debugger/tracepoints.c
++    LABELS   "standalone;mcp"
++)
++
++target_compile_definitions(test_mcp_tracepoints PRIVATE
++    MZ800EMU_MCP_TEST_BUILD
++    MZ800EMU_CFG_MCP_SERVER_ENABLED
++)
++
++target_link_libraries(test_mcp_tracepoints PRIVATE
++    mzlib_dasm_z80
++    m
++    mz::glib
++    mz::json_glib
++)
++
++
+ # ---------------------------------------------------------------
+ # Test 3: MCP konfigurace - INI persist + validace (V0.B.4)
+ # ---------------------------------------------------------------
+@@ -155,6 +229,19 @@ if(Python3_FOUND)
+         LABELS  "e2e;mcp;pipe"
+         TIMEOUT 60
+     )
++    # Non-stopping tracepoints + PSG write log + VRAM hash with the real
++    # binary (the hot loop, the PSG port, the VRAM planes, breakpoints
++    # together with tracepoints, the trace_full pause).
++    add_test(
++        NAME    mcp_trace_pipe_e2e
++        COMMAND ${Python3_EXECUTABLE}
++                ${CMAKE_CURRENT_SOURCE_DIR}/test_trace_pipe.py
++        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
++    )
++    set_tests_properties(mcp_trace_pipe_e2e PROPERTIES
++        LABELS  "e2e;mcp;pipe"
++        TIMEOUT 120
++    )
+     # Pojistka pro paralelní ctest - test pipe sám spawnuje mz800emu
+     # subprocess, takže by neměl běžet souběžně se sám sebou. Žádný
+     # RESOURCE_LOCK protože různé MZARCH targets nesdílíme.
+diff --git a/tests/mcp/test_dispatch.c b/tests/mcp/test_dispatch.c
+index 7cd70d44..726a61a9 100644
+--- a/tests/mcp/test_dispatch.c
++++ b/tests/mcp/test_dispatch.c
+@@ -189,8 +189,12 @@
+  * Quick Disk doplnil qd_dir, qd_save_as a qd_new_image (na KONEC cmd_map[])
+  * = 265 + 3 = 268.
+  * Obraz VRAM MZ-800 jako PNG doplnil vram_view_png (na KONEC cmd_map[]) = 268 + 1 = 269.
++ *
++ * Non-stopping tracepoints (tracepoints.h): tracepoint_add, tracepoint_clear,
++ * tracepoint_read, tracepoint_config, psg_log_start, psg_log_read,
++ * psg_log_stop, vram_hash (na KONEC cmd_map[]) = 269 + 8 = 277.
+  */
+-#define MCP_EXPECTED_CMD_COUNT 269
++#define MCP_EXPECTED_CMD_COUNT 277
+ 
+ 
+ /* ====================================================================== */
+diff --git a/tests/mcp/test_mcp_server_stdio.py b/tests/mcp/test_mcp_server_stdio.py
+index 13fb2fc2..ac83d5ee 100644
+--- a/tests/mcp/test_mcp_server_stdio.py
++++ b/tests/mcp/test_mcp_server_stdio.py
+@@ -753,6 +753,50 @@ def main():
+             print(f"Test 9 EVENT_E2E_ROUNDTRIP: FAIL "
+                   f"(sub_resp={resp_sub}, poll_resp={resp})")
+ 
++        # 10. the non-stopping tracepoint tools through the wrapper: a
++        # tracepoint on the loop at 0x2000 (inc a; jr 0x2000), the PSG log,
++        # the VRAM hash (see tests/mcp/test_trace_pipe.py for the pipe level).
++        total += 1
++        call_id = [100]
++
++        def _tool(name, args):
++            call_id[0] += 1
++            _send_jsonrpc({"jsonrpc": "2.0", "id": call_id[0], "method": "tools/call",
++                           "params": {"name": name, "arguments": args}})
++            r = _read_jsonrpc_response(timeout_sec=15.0)
++            if not r or "result" not in r:
++                return {"error": r}
++            text_blob = "".join(c.get("text", "") for c in r["result"].get("content", []) if c.get("type") == "text")
++            try:
++                return json.loads(text_blob) if text_blob else {}
++            except json.JSONDecodeError:
++                return {"error": text_blob}
++
++        steps = []
++        steps.append(_tool("emu_mem_write", {"addr": 0x2000, "data_hex": "3c18fd"}))
++        steps.append(_tool("emu_set_register", {"reg": "PC", "value": 0x2000}))
++        tp = _tool("emu_tracepoint_add", {"addr": 0x2000, "regs": ["AF"], "mem": [[0x2000, 3]]})
++        st = _tool("emu_psg_log_start", {})
++        run = _tool("emu_run", {"frames": 1})
++        rd = _tool("emu_tracepoint_read", {"max": 10})
++        cfg = _tool("emu_tracepoint_config", {})
++        pl = _tool("emu_psg_log_read", {})
++        sp = _tool("emu_psg_log_stop", {})
++        vh = _tool("emu_vram_hash", {})
++        cl = _tool("emu_tracepoint_clear", {})
++        recs = rd.get("records", [])
++        ok = (tp.get("addr") == 0x2000 and len(recs) == 10 and recs[0].get("mem") == ["3c18fd"]
++              and "AF" in recs[0].get("regs", {}) and rd.get("pending", 0) > 0
++              and cfg.get("tracepoints", [{}])[0].get("hits", 0) >= 10 and "writes" in pl
++              and sp.get("active") is False and len(vh.get("crc32", [])) == 4 and cl.get("cleared") == 1
++              and st.get("active") is True)
++        if ok:
++            print(f"Test 10 TRACEPOINT_TOOLS: {rd.get('pending', 0) + len(recs)} records in a frame, PASS")
++            passed += 1
++        else:
++            print(f"Test 10 TRACEPOINT_TOOLS: FAIL (add={tp}, run={run}, read={str(rd)[:300]}, cfg={cfg}, "
++                  f"psg={str(pl)[:200]}, stop={sp}, vram={vh}, clear={cl}, setup={steps})")
++
+         print(f"\n{passed}/{total} tests PASSED")
+         return 0 if passed == total else 1
+ 
+diff --git a/tests/mcp/test_trace_pipe.py b/tests/mcp/test_trace_pipe.py
+new file mode 100644
+index 00000000..0c924233
+--- /dev/null
++++ b/tests/mcp/test_trace_pipe.py
+@@ -0,0 +1,172 @@
++#!/usr/bin/env python3
++"""End-to-end test of the non-stopping tracepoints, the PSG write log and the VRAM hash
++(tracepoint_add / tracepoint_read / tracepoint_clear / tracepoint_config, psg_log_start / psg_log_read /
++psg_log_stop, vram_hash) over the pipe transport with the real binary.
++
++A small Z80 loop at 0x2000 writes B to the PSG port (0xF2) and to 0x3000, then
++increments B. A tracepoint at the INC records BC and the byte at 0x3000:
++
++  1. hello lists the commands
++  2. records: B = the byte at 0x3000, constant cycles per loop, ticks = 5 x cycles
++     (+ a constant), frames counted; the PSG log has the same bytes, each write
++     between its loop's start and its record (by ticks)
++  3. with a breakpoint at the same address: run stops there, the hit is recorded
++     once (when the instruction executes after the resume)
++  4. vram_hash = zlib.crc32 of region_read's planes 8..11
++  5. a small buffer: run pauses with stopped_by "trace_full", nothing lost;
++     on_full "drop": the overflow is reported with the dropped count
++  6. tracepoint_clear: no more records; the old commands answer as before
++
++Binary: $MZ_EMU, else <repo>/mz800emu, else <repo>/build/build-mz800emu/mz800emu.
++Exit code 0 = all passed.
++"""
++import base64, json, os, subprocess, sys, zlib
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent.parent
++FAILS = []
++
++def find_exe():
++    env = os.environ.get('MZ_EMU')
++    if env and Path(env).is_file(): return Path(env)
++    for c in (ROOT / 'mz800emu', ROOT / 'mz800emu.exe', ROOT / 'build' / 'build-mz800emu' / 'mz800emu'):
++        if c.is_file(): return c
++    print('ERROR: mz800emu binary not found', file=sys.stderr); sys.exit(1)
++
++class Pipe:
++    def __init__(self, exe):
++        self.p = subprocess.Popen([str(exe), '--mcp-pipe', '--no-save-ini'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
++                                  stderr=subprocess.DEVNULL, text=True, bufsize=1)
++        self.n = 0
++        self.hello = self.read()
++        for _ in range(100):
++            try: self.call('ping'); self.call('run', frames=1); break
++            except RuntimeError: pass
++    def read(self):
++        while True:
++            line = self.p.stdout.readline()
++            if not line: raise RuntimeError('emulator closed the pipe')
++            if line.startswith('{'):
++                try: return json.loads(line)
++                except json.JSONDecodeError: pass
++    def call(self, cmd, **data):
++        self.n += 1
++        req = {'req_id': self.n, 'cmd': cmd}
++        if data: req['data'] = data
++        self.p.stdin.write(json.dumps(req) + '\n'); self.p.stdin.flush()
++        while True:
++            r = self.read()
++            if r.get('req_id') == self.n: break
++        if not r.get('success', True) or 'error' in r: raise RuntimeError('%s failed: %s' % (cmd, r))
++        return r.get('data', r)
++    def close(self):
++        try: self.call('shutdown')
++        except Exception: pass
++        try: self.p.wait(timeout=10)
++        except Exception: self.p.kill()
++
++def check(what, ok, detail=''):
++    print('  %-70s %s%s' % (what, 'PASS' if ok else 'FAIL', '' if ok else '  ' + str(detail)))
++    if not ok: FAILS.append(what)
++
++LOOP = 0x2003; INC = 0x2009
++PROGRAM = bytes([0xF3, 0x06, 0x00,              # 2000 di; ld b, 0
++                 0x78, 0xD3, 0xF2,              # 2003 ld a, b; out (0xF2), a
++                 0x32, 0x00, 0x30,              # 2006 ld (0x3000), a
++                 0x04, 0x18, 0xF7])             # 2009 inc b; jr 2003
++
++def start(e):
++    e.call('pause'); e.call('bp_clear'); e.call('tracepoint_clear')
++    e.call('mem_write', addr=0x2000, data_hex=PROGRAM.hex())
++    e.call('set_register', reg='PC', value=0x2000)
++
++def read_all(e):
++    out = []
++    while True:
++        d = e.call('tracepoint_read', max=50000); out += d['records']
++        if not d['pending']: return out, d
++
++def main():
++    e = Pipe(find_exe())
++    try:
++        cmds = set(e.hello.get('commands', []))
++        new = {'tracepoint_add', 'tracepoint_clear', 'tracepoint_read', 'tracepoint_config', 'psg_log_start', 'psg_log_read', 'psg_log_stop', 'vram_hash'}
++        check('1. hello lists the 8 commands', new <= cmds, new - cmds)
++        e.call('set_speed', mode='max')
++
++        start(e)
++        tp = e.call('tracepoint_add', addr=INC, regs=['BC'], mem=[[0x3000, 1]])
++        check('   tracepoint_add answers id, addr, record_bytes', tp['addr'] == INC and tp['id'] >= 1 and tp['record_bytes'] == 28 + 3 + 7, tp)
++        e.call('psg_log_start')
++        r = e.call('run', frames=3)
++        check('2. run(3) runs 3 frames with a tracepoint (stopped_by frames)', r['stopped_by'] == 'frames' and r['complete'], r)
++        recs, d = read_all(e)
++        w = e.call('psg_log_read', max=100000)['writes']
++        check('   records taken, no overflow (%d)' % len(recs), len(recs) > 1000 and not d['overflow'] and d['dropped'] == 0, d)
++        b_ok = all((x['regs']['BC'] >> 8) == int(x['mem'][0], 16) for x in recs)
++        check('   each record: B = the byte the loop stored', b_ok)
++        dc = {b['cycles'] - a['cycles'] for a, b in zip(recs, recs[1:])}
++        check('   constant cycles per loop (%s T)' % sorted(dc), len(dc) == 1, dc)
++        off = {x['ticks'] - 5 * x['cycles'] for x in recs}
++        check('   ticks = 5 x cycles + a constant', len(off) == 1, sorted(off)[:3])
++        fr = [x['frame'] for x in recs]
++        check('   frames counted (%d..%d)' % (fr[0], fr[-1]), fr == sorted(fr) and fr[-1] - fr[0] in (2, 3), (fr[0], fr[-1]))
++        check('   the PSG log: one write a loop (%d writes, %d records)' % (len(w), len(recs)), len(w) - len(recs) in (0, 1), (len(w), len(recs)))
++        vals = all(wr[3] == (x['regs']['BC'] >> 8) for wr, x in zip(w, recs))
++        order = all(wr[0] <= x['ticks'] and (i + 1 >= len(w) or w[i + 1][0] > x['ticks']) for i, (wr, x) in enumerate(zip(w, recs)))
++        check('   each write: its byte, between its loop\'s start and its record (ticks)', vals and order)
++        check('   a write\'s cycles = its ticks / 5, frame given', all(wr[1] == (wr[0] // 5) & 0xFFFFFFFF for wr in w) and w[0][2] == recs[0]['frame'], w[:2])
++
++        start(e)
++        e.call('tracepoint_add', addr=INC, regs=['BC'])
++        e.call('bp_add', addr=INC)
++        r = e.call('run', frames=3)
++        regs = e.call('get_registers')
++        recs1, _ = read_all(e)
++        check('3. a breakpoint at the tracepoint\'s address stops (PC %04X)' % regs['PC'], r['stopped_by'] == 'breakpoint' and regs['PC'] == INC, r)
++        check('   the hit is not recorded before the instruction runs', recs1 == [], recs1[:1])
++        e.call('bp_clear')
++        e.call('run', frames=1)
++        recs2, _ = read_all(e)
++        check('   after the resume: recorded once, B = 0 first', recs2 and (recs2[0]['regs']['BC'] >> 8) == 0 and
++              len({x['cycles'] for x in recs2}) == len(recs2), recs2[:2])
++
++        h = e.call('vram_hash')['crc32']
++        planes = [base64.b64decode(e.call('region_read', region_id=i, offset=0, length=8000)['data_b64']) for i in (8, 9, 10, 11)]
++        check('4. vram_hash = zlib.crc32 of the planes (region_read 8..11)', h == [zlib.crc32(p) for p in planes], (h, [zlib.crc32(p) for p in planes]))
++        start(e)
++        e.call('tracepoint_add', addr=INC, vram_hash=True)
++        e.call('run', frames=1)
++        recs3, _ = read_all(e)
++        check('   a tracepoint\'s vram_crc32 = vram_hash', recs3 and recs3[-1]['vram_crc32'] == e.call('vram_hash')['crc32'])
++
++        start(e)
++        e.call('tracepoint_add', addr=INC, regs=['BC'])
++        e.call('tracepoint_config', capacity=4096)
++        r = e.call('run', frames=3)
++        recs4, d = read_all(e)
++        check('5. a full buffer pauses the run (stopped_by %s, %d records)' % (r['stopped_by'], len(recs4)),
++              r['stopped_by'] == 'trace_full' and not r['complete'] and len(recs4) == 4096 // 31 and not d['overflow'], (r, len(recs4), d))
++        r = e.call('run', frames=3); recs5, _ = read_all(e)
++        bs = [x['regs']['BC'] >> 8 for x in recs4 + recs5]
++        check('   nothing lost across the pause (B counts on)', all((b - a) & 255 == 1 for a, b in zip(bs, bs[1:])), bs[:5])
++        e.call('tracepoint_config', on_full='drop')
++        r = e.call('run', frames=3)
++        d = e.call('tracepoint_read', max=50000)
++        check('   on_full drop: overflow reported (%d dropped)' % d['dropped'], r['stopped_by'] == 'frames' and d['overflow'] and d['dropped'] > 0, (r, {k: v for k, v in d.items() if k != 'records'}))
++        e.call('tracepoint_config', capacity=64 << 20, on_full='pause')
++
++        e.call('tracepoint_clear'); e.call('psg_log_stop')
++        while e.call('psg_log_read', max=100000)['pending']: pass
++        e.call('run', frames=2)
++        check('6. tracepoint_clear: no more records', e.call('tracepoint_read')['count'] == 0)
++        check('   psg_log_stop: no more writes', e.call('psg_log_read')['count'] == 0)
++        r = e.call('run', frames=2)
++        check('   run without tracepoints as before', r['stopped_by'] == 'frames' and r['complete'] and r['actual_frames'] == 2, r)
++    finally:
++        e.close()
++    print('FAILED: %s' % FAILS if FAILS else 'all passed')
++    sys.exit(1 if FAILS else 0)
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/mcp/test_tracepoints.c b/tests/mcp/test_tracepoints.c
+new file mode 100644
+index 00000000..3ed8bdf1
+--- /dev/null
++++ b/tests/mcp/test_tracepoints.c
+@@ -0,0 +1,272 @@
++/*
++ * test_tracepoints.c - the non-stopping tracepoints, the PSG write log and the VRAM hash
++ * (src/emulator/debugger/tracepoints.c) and their MCP commands (tracepoint_add, tracepoint_clear, tracepoint_read,
++ * tracepoint_config, psg_log_start, psg_log_read, psg_log_stop, vram_hash in src/emulator/mcp/dispatch.c),
++ * against a fake machine (test_tracepoints_machine_stub.c). The emulator hot-loop side is covered by
++ * tests/mcp/test_trace_pipe.py (the real binary).
++ */
++
++#include "unity.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <glib.h>
++#include <json-glib/json-glib.h>
++
++#include "emulator/mcp/dispatch.h"
++#include "emulator/mcp/jsonl_io.h"
++#include "emulator/debugger/tracepoints.h"
++#include "test_dispatch_dbgapi_stub.h"
++#include "test_tracepoints_machine_stub.h"
++
++/* ------------------------------------------------------------------ helpers */
++
++static JsonParser *g_parser = NULL;
++
++/** dispatches a request line; returns the response's root object (valid until the next call) */
++static JsonObject *_call(const char *line) {
++    st_JSONL_MESSAGE *msg = NULL;
++    TEST_ASSERT_EQUAL_INT(JSONL_OK, jsonl_parse_line(line, &msg));
++    char *resp = NULL;
++    (void)mcp_dispatch_request(msg, &resp);
++    jsonl_msg_free(msg);
++    TEST_ASSERT_NOT_NULL(resp);
++    if (g_parser) g_object_unref(g_parser);
++    g_parser = json_parser_new();
++    TEST_ASSERT_TRUE(json_parser_load_from_data(g_parser, resp, -1, NULL));
++    free(resp);
++    return json_node_get_object(json_parser_get_root(g_parser));
++}
++
++static bool _ok(JsonObject *o) { return json_object_get_boolean_member(o, "success"); }
++static JsonObject *_data(JsonObject *o) { return json_object_get_object_member(o, "data"); }
++
++static void _hit(uint16_t pc) {
++    g_tp_fake.ticks += 20; g_tp_fake.cycles += 4;
++    (void)tracepoints_on_instruction(pc);
++}
++
++void setUp(void) {
++    dispatch_stub_reset();
++    mcp_dispatch_init();
++    tp_fake_reset();
++    tracepoints_clear(0);
++    tracepoints_config(TP_DEFAULT_CAPACITY, true);
++    tracepoints_psg_log_stop();
++}
++
++void tearDown(void) {
++}
++
++/* ------------------------------------------------------------------ tests */
++
++void test_crc32_is_zlib_crc32(void) {
++    TEST_ASSERT_EQUAL_HEX32(0xCBF43926u, tp_crc32(0, (const uint8_t *)"123456789", 9));
++    /* continued in two parts = in one */
++    uint32_t c = tp_crc32(0, (const uint8_t *)"1234", 4);
++    TEST_ASSERT_EQUAL_HEX32(0xCBF43926u, tp_crc32(c, (const uint8_t *)"56789", 5));
++    TEST_ASSERT_EQUAL_HEX32(0u, tp_crc32(0, NULL, 0));
++}
++
++void test_vram_hash_command(void) {
++    for (int p = 0; p < 4; p++)
++        for (int i = 0; i < 8192; i++) g_tp_fake.vram[p][i] = (uint8_t)(i * (p + 3));
++    JsonObject *o = _call("{\"type\":\"request\",\"id\":1,\"cmd\":\"vram_hash\"}");
++    TEST_ASSERT_TRUE(_ok(o));
++    JsonArray *a = json_object_get_array_member(_data(o), "crc32");
++    TEST_ASSERT_EQUAL_INT(4, json_array_get_length(a));
++    for (int p = 0; p < 4; p++)
++        TEST_ASSERT_EQUAL_UINT32(tp_crc32(0, g_tp_fake.vram[p], 8000), (uint32_t)json_array_get_int_element(a, p));
++    TEST_ASSERT_EQUAL_INT(8000, json_object_get_int_member(_data(o), "len"));
++    /* len: only the first bytes; bytes past it do not matter */
++    o = _call("{\"type\":\"request\",\"id\":2,\"cmd\":\"vram_hash\",\"data\":{\"len\":100}}");
++    a = json_object_get_array_member(_data(o), "crc32");
++    TEST_ASSERT_EQUAL_UINT32(tp_crc32(0, g_tp_fake.vram[2], 100), (uint32_t)json_array_get_int_element(a, 2));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":3,\"cmd\":\"vram_hash\",\"data\":{\"len\":9000}}")));
++    g_tp_fake.has_vram = 0;
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":4,\"cmd\":\"vram_hash\"}")));
++}
++
++void test_trace_add_validates(void) {
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":1,\"cmd\":\"tracepoint_add\",\"data\":{}}")));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":2,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":65536}}")));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":3,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":1,\"regs\":[\"XY\"]}}")));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":4,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":1,\"mem\":[[1,0]]}}")));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":5,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":1,\"mem\":[[1]]}}")));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":6,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":1,\"mem\":[[0,40000],[0,40000]]}}")));
++    g_tp_fake.has_vram = 0;
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":7,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":1,\"vram_hash\":true}}")));
++    TEST_ASSERT_EQUAL_UINT8(0, g_tracepoints_hot);
++    JsonObject *o = _call("{\"type\":\"request\",\"id\":8,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":1,\"regs\":[\"af\",\"HL_\"],\"mem\":[[0xFFFF,2]]}}");
++    TEST_ASSERT_TRUE(_ok(o));
++    TEST_ASSERT_EQUAL_INT(28 + 6 + 6 + 2, json_object_get_int_member(_data(o), "record_bytes"));
++    TEST_ASSERT_EQUAL_UINT8(1, g_tracepoints_hot);
++}
++
++void test_records_registers_memory_vram_and_time(void) {
++    TEST_ASSERT_TRUE(_ok(_call("{\"type\":\"request\",\"id\":1,\"cmd\":\"tracepoint_add\",\"data\":"
++                               "{\"addr\":4660,\"regs\":[\"AF\",\"PC\"],\"mem\":[[256,3],[65535,2]],\"vram_hash\":true}}")));
++    g_tp_fake.regs[0] = 0x1234; g_tp_fake.regs[11] = 0x4660;
++    g_tp_fake.mem[256] = 0xAA; g_tp_fake.mem[257] = 0xBB; g_tp_fake.mem[258] = 0xCC;
++    g_tp_fake.mem[65535] = 0x01; g_tp_fake.mem[0] = 0x02;            /* (a range wraps at 0xFFFF) */
++    g_tp_fake.vram[1][5] = 7;
++    g_tp_fake.cycles = 1000; g_tp_fake.ticks = 5000; g_tp_fake.frame = 3;
++    TEST_ASSERT_FALSE(tracepoints_on_instruction(4660));
++    TEST_ASSERT_FALSE(tracepoints_on_instruction(4660));       /* the same instruction again (after a pause): once */
++    TEST_ASSERT_FALSE(tracepoints_on_instruction(4661));       /* no tracepoint there */
++    g_tp_fake.mem[256] = 0x11; g_tp_fake.ticks = 5100; g_tp_fake.cycles = 1020;
++    TEST_ASSERT_FALSE(tracepoints_on_instruction(4660));
++    JsonObject *o = _call("{\"type\":\"request\",\"id\":2,\"cmd\":\"tracepoint_read\"}");
++    TEST_ASSERT_TRUE(_ok(o));
++    JsonObject *d = _data(o);
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(d, "count"));
++    TEST_ASSERT_EQUAL_INT(0, json_object_get_int_member(d, "pending"));
++    TEST_ASSERT_FALSE(json_object_get_boolean_member(d, "overflow"));
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(d, "total"));
++    JsonArray *recs = json_object_get_array_member(d, "records");
++    JsonObject *r0 = json_array_get_object_element(recs, 0), *r1 = json_array_get_object_element(recs, 1);
++    TEST_ASSERT_EQUAL_INT(4660, json_object_get_int_member(r0, "addr"));
++    TEST_ASSERT_EQUAL_INT(1000, json_object_get_int_member(r0, "cycles"));
++    TEST_ASSERT_EQUAL_INT(5000, json_object_get_int_member(r0, "ticks"));
++    TEST_ASSERT_EQUAL_INT(3, json_object_get_int_member(r0, "frame"));
++    JsonObject *regs = json_object_get_object_member(r0, "regs");
++    TEST_ASSERT_EQUAL_INT(0x1234, json_object_get_int_member(regs, "AF"));
++    TEST_ASSERT_EQUAL_INT(0x4660, json_object_get_int_member(regs, "PC"));
++    JsonArray *mem = json_object_get_array_member(r0, "mem");
++    TEST_ASSERT_EQUAL_STRING("aabbcc", json_array_get_string_element(mem, 0));
++    TEST_ASSERT_EQUAL_STRING("0102", json_array_get_string_element(mem, 1));
++    TEST_ASSERT_EQUAL_STRING("11bbcc", json_array_get_string_element(json_object_get_array_member(r1, "mem"), 0));
++    JsonArray *v = json_object_get_array_member(r0, "vram_crc32");
++    TEST_ASSERT_EQUAL_UINT32(tp_crc32(0, g_tp_fake.vram[1], 8000), (uint32_t)json_array_get_int_element(v, 1));
++    TEST_ASSERT_EQUAL_INT(1020, json_object_get_int_member(r1, "cycles"));
++    /* read again: nothing */
++    o = _call("{\"type\":\"request\",\"id\":3,\"cmd\":\"tracepoint_read\",\"data\":{\"max\":5}}");
++    TEST_ASSERT_EQUAL_INT(0, json_object_get_int_member(_data(o), "count"));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":4,\"cmd\":\"tracepoint_read\",\"data\":{\"max\":0}}")));
++}
++
++void test_two_tracepoints_and_clear(void) {
++    JsonObject *o = _call("{\"type\":\"request\",\"id\":1,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":16}}");
++    int id1 = (int)json_object_get_int_member(_data(o), "id");
++    o = _call("{\"type\":\"request\",\"id\":2,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":32,\"regs\":[\"BC\"]}}");
++    int id2 = (int)json_object_get_int_member(_data(o), "id");
++    TEST_ASSERT_TRUE(id2 > id1);
++    _hit(16); _hit(32); _hit(16);
++    o = _call("{\"type\":\"request\",\"id\":3,\"cmd\":\"tracepoint_config\"}");
++    JsonArray *tps = json_object_get_array_member(_data(o), "tracepoints");
++    TEST_ASSERT_EQUAL_INT(2, json_array_get_length(tps));
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(json_array_get_object_element(tps, 0), "hits"));
++    TEST_ASSERT_EQUAL_INT(3, json_object_get_int_member(_data(o), "pending"));
++    /* remove one: its address records no more, the buffered records stay */
++    char line[128];
++    g_snprintf(line, sizeof(line), "{\"type\":\"request\",\"id\":4,\"cmd\":\"tracepoint_clear\",\"data\":{\"id\":%d}}", id1);
++    TEST_ASSERT_EQUAL_INT(1, json_object_get_int_member(_data(_call(line)), "cleared"));
++    _hit(16); _hit(32);
++    o = _call("{\"type\":\"request\",\"id\":5,\"cmd\":\"tracepoint_read\",\"data\":{\"max\":2}}");
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(_data(o), "count"));
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(_data(o), "pending"));   /* max: the rest stays */
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":6,\"cmd\":\"tracepoint_clear\",\"data\":{\"id\":999}}")));
++    /* clear all: the records too, the hot path off */
++    TEST_ASSERT_EQUAL_INT(1, json_object_get_int_member(_data(_call("{\"type\":\"request\",\"id\":7,\"cmd\":\"tracepoint_clear\"}")), "cleared"));
++    TEST_ASSERT_EQUAL_UINT8(0, g_tracepoints_hot);
++    TEST_ASSERT_EQUAL_INT(0, json_object_get_int_member(_data(_call("{\"type\":\"request\",\"id\":8,\"cmd\":\"tracepoint_read\"}")), "count"));
++}
++
++void test_full_buffer_pauses_without_loss(void) {
++    tracepoints_config(4096, true);
++    TEST_ASSERT_TRUE(_ok(_call("{\"type\":\"request\",\"id\":1,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":7,\"mem\":[[0,100]]}}")));
++    int n = 0, paused_at = -1;
++    for (int i = 0; i < 100 && paused_at < 0; i++) {
++        g_tp_fake.ticks += 20;
++        n++;
++        if (tracepoints_on_instruction(7)) paused_at = n;
++    }
++    TEST_ASSERT_TRUE(paused_at > 0);
++    TEST_ASSERT_EQUAL_INT(1, g_tp_fake.pauses);
++    /* each record taken before the pause is there */
++    JsonObject *d = _data(_call("{\"type\":\"request\",\"id\":2,\"cmd\":\"tracepoint_read\",\"data\":{\"max\":1000}}"));
++    TEST_ASSERT_EQUAL_INT(paused_at, json_object_get_int_member(d, "count"));
++    TEST_ASSERT_FALSE(json_object_get_boolean_member(d, "overflow"));
++    TEST_ASSERT_EQUAL_INT(0, json_object_get_int_member(d, "dropped"));
++    TEST_ASSERT_EQUAL_STRING("pause", json_object_get_string_member(d, "on_full"));
++}
++
++void test_full_buffer_drop_reports_overflow(void) {
++    TEST_ASSERT_TRUE(_ok(_call("{\"type\":\"request\",\"id\":1,\"cmd\":\"tracepoint_config\",\"data\":{\"capacity\":4096,\"on_full\":\"drop\"}}")));
++    TEST_ASSERT_FALSE(_ok(_call("{\"type\":\"request\",\"id\":2,\"cmd\":\"tracepoint_config\",\"data\":{\"on_full\":\"wait\"}}")));
++    TEST_ASSERT_TRUE(_ok(_call("{\"type\":\"request\",\"id\":3,\"cmd\":\"tracepoint_add\",\"data\":{\"addr\":7,\"mem\":[[0,100]]}}")));
++    for (int i = 0; i < 100; i++) { g_tp_fake.ticks += 20; TEST_ASSERT_FALSE(tracepoints_on_instruction(7)); }
++    TEST_ASSERT_EQUAL_INT(0, g_tp_fake.pauses);
++    JsonObject *d = _data(_call("{\"type\":\"request\",\"id\":4,\"cmd\":\"tracepoint_read\",\"data\":{\"max\":1000}}"));
++    int kept = (int)json_object_get_int_member(d, "count");
++    TEST_ASSERT_EQUAL_INT(4096 / (28 + 106), kept);
++    TEST_ASSERT_TRUE(json_object_get_boolean_member(d, "overflow"));
++    TEST_ASSERT_EQUAL_INT(100 - kept, json_object_get_int_member(d, "dropped"));
++    TEST_ASSERT_EQUAL_INT(100, json_object_get_int_member(d, "total"));
++    /* reported once: the next read is clean */
++    d = _data(_call("{\"type\":\"request\",\"id\":5,\"cmd\":\"tracepoint_read\"}"));
++    TEST_ASSERT_FALSE(json_object_get_boolean_member(d, "overflow"));
++    TEST_ASSERT_EQUAL_INT(0, json_object_get_int_member(d, "dropped"));
++}
++
++void test_psg_log(void) {
++    tracepoints_psg_write(0x9F, 1, 100);          /* not started: nothing */
++    JsonObject *o = _call("{\"type\":\"request\",\"id\":1,\"cmd\":\"psg_log_start\"}");
++    TEST_ASSERT_TRUE(_ok(o));
++    TEST_ASSERT_EQUAL_UINT8(1, g_tp_psg_log_active);
++    g_tp_fake.frame = 9;
++    tracepoints_psg_write(0x9F, 1, 1000);
++    tracepoints_psg_write(0x05, 1, 1055);
++    o = _call("{\"type\":\"request\",\"id\":2,\"cmd\":\"psg_log_stop\"}");
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(_data(o), "pending"));
++    tracepoints_psg_write(0xBF, 1, 2000);         /* stopped: not logged */
++    o = _call("{\"type\":\"request\",\"id\":3,\"cmd\":\"psg_log_read\"}");
++    JsonObject *d = _data(o);
++    TEST_ASSERT_EQUAL_INT(2, json_object_get_int_member(d, "count"));
++    TEST_ASSERT_FALSE(json_object_get_boolean_member(d, "active"));
++    JsonArray *w = json_object_get_array_member(d, "writes");
++    JsonArray *w1 = json_array_get_array_element(w, 1);
++    TEST_ASSERT_EQUAL_INT(1055, json_array_get_int_element(w1, 0));   /* ticks */
++    TEST_ASSERT_EQUAL_INT(211, json_array_get_int_element(w1, 1));    /* cycles = ticks / 5 */
++    TEST_ASSERT_EQUAL_INT(9, json_array_get_int_element(w1, 2));      /* frame */
++    TEST_ASSERT_EQUAL_INT(5, json_array_get_int_element(w1, 3));      /* value */
++    TEST_ASSERT_EQUAL_INT(1, json_array_get_int_element(w1, 4));      /* channel */
++}
++
++void test_psg_log_full(void) {
++    /* drop: the writes that do not fit are counted */
++    TEST_ASSERT_TRUE(_ok(_call("{\"type\":\"request\",\"id\":1,\"cmd\":\"psg_log_start\",\"data\":{\"capacity\":2048,\"on_full\":\"drop\"}}")));
++    for (int i = 0; i < 3000; i++) tracepoints_psg_write((uint8_t)i, 1, (uint64_t)i);
++    JsonObject *d = _data(_call("{\"type\":\"request\",\"id\":2,\"cmd\":\"psg_log_read\",\"data\":{\"max\":5000}}"));
++    TEST_ASSERT_EQUAL_INT(2048, json_object_get_int_member(d, "count"));
++    TEST_ASSERT_TRUE(json_object_get_boolean_member(d, "overflow"));
++    TEST_ASSERT_EQUAL_INT(952, json_object_get_int_member(d, "dropped"));
++    /* pause: requested a reserve before the end; the hot loop pauses at the next instruction */
++    TEST_ASSERT_TRUE(_ok(_call("{\"type\":\"request\",\"id\":3,\"cmd\":\"psg_log_start\",\"data\":{\"capacity\":2048}}")));
++    TEST_ASSERT_EQUAL_UINT8(0, g_tracepoints_hot);
++    for (int i = 0; i < 1100; i++) tracepoints_psg_write(1, 1, (uint64_t)i);
++    TEST_ASSERT_EQUAL_UINT8(1, g_tracepoints_hot);
++    TEST_ASSERT_TRUE(tracepoints_on_instruction(0));
++    TEST_ASSERT_EQUAL_INT(1, g_tp_fake.pauses);
++    TEST_ASSERT_EQUAL_UINT8(0, g_tracepoints_hot);
++    d = _data(_call("{\"type\":\"request\",\"id\":4,\"cmd\":\"psg_log_read\",\"data\":{\"max\":5000}}"));
++    TEST_ASSERT_EQUAL_INT(1100, json_object_get_int_member(d, "count"));
++    TEST_ASSERT_FALSE(json_object_get_boolean_member(d, "overflow"));
++    tracepoints_psg_log_stop();
++}
++
++int main(void) {
++    UNITY_BEGIN();
++    RUN_TEST(test_crc32_is_zlib_crc32);
++    RUN_TEST(test_vram_hash_command);
++    RUN_TEST(test_trace_add_validates);
++    RUN_TEST(test_records_registers_memory_vram_and_time);
++    RUN_TEST(test_two_tracepoints_and_clear);
++    RUN_TEST(test_full_buffer_pauses_without_loss);
++    RUN_TEST(test_full_buffer_drop_reports_overflow);
++    RUN_TEST(test_psg_log);
++    RUN_TEST(test_psg_log_full);
++    return UNITY_END();
++}
+diff --git a/tests/mcp/test_tracepoints_machine_stub.c b/tests/mcp/test_tracepoints_machine_stub.c
+new file mode 100644
+index 00000000..96183e3e
+--- /dev/null
++++ b/tests/mcp/test_tracepoints_machine_stub.c
+@@ -0,0 +1,32 @@
++/*
++ * test_tracepoints_machine_stub.c - a fake machine for src/emulator/debugger/tracepoints.c
++ * (the tp_machine_* functions): registers, 64 KB of memory, four VRAM planes, the time stamps and
++ * a pause counter, all set by the tests (tests/mcp/test_tracepoints.c).
++ */
++
++#include <stdint.h>
++#include <string.h>
++#include "emulator/debugger/tracepoints.h"
++#include "test_tracepoints_machine_stub.h"
++
++st_TP_FAKE g_tp_fake;
++
++void tp_fake_reset(void)
++{
++    memset(&g_tp_fake, 0, sizeof(g_tp_fake));
++    g_tp_fake.has_vram = 1;
++}
++
++uint16_t tp_machine_reg(uint8_t id) { return id < 14 ? g_tp_fake.regs[id] : 0; }
++uint8_t tp_machine_mem(uint16_t addr) { return g_tp_fake.mem[addr]; }
++const uint8_t *tp_machine_vram_plane(int plane)
++{
++    if (!g_tp_fake.has_vram || plane < 0 || plane > 3) return NULL;
++    return g_tp_fake.vram[plane];
++}
++void tp_machine_now(uint32_t *cycles, uint32_t *frame, uint64_t *ticks)
++{
++    *cycles = g_tp_fake.cycles; *frame = g_tp_fake.frame; *ticks = g_tp_fake.ticks;
++}
++unsigned tp_machine_cpu_divider(void) { return 5; }
++void tp_machine_pause(void) { g_tp_fake.pauses++; }
+diff --git a/tests/mcp/test_tracepoints_machine_stub.h b/tests/mcp/test_tracepoints_machine_stub.h
+new file mode 100644
+index 00000000..43e00fda
+--- /dev/null
++++ b/tests/mcp/test_tracepoints_machine_stub.h
+@@ -0,0 +1,20 @@
++/* test_tracepoints_machine_stub.h - the fake machine of the tracepoint tests */
++#ifndef TEST_TRACEPOINTS_MACHINE_STUB_H
++#define TEST_TRACEPOINTS_MACHINE_STUB_H
++
++#include <stdint.h>
++
++typedef struct {
++    uint16_t regs[14];
++    uint8_t  mem[65536];
++    uint8_t  vram[4][8192];
++    int      has_vram;
++    uint32_t cycles, frame;
++    uint64_t ticks;
++    int      pauses;
++} st_TP_FAKE;
++
++extern st_TP_FAKE g_tp_fake;
++void tp_fake_reset(void);
++
++#endif

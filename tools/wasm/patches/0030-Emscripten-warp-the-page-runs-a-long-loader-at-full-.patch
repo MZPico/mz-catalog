@@ -1,8 +1,8 @@
-From 6a6b02d66033f93e6e5f347cf96d15407cb1363c Mon Sep 17 00:00:00 2001
-From: Martin Matyas <martin.matyas@gmail.com>
-Date: Fri, 13 Nov 2026 12:40:15 +0100
-Subject: [PATCH] Emscripten: warp, the page runs a long loader at full speed
- until a point
+From 2fb47eb79b69a3edb420236356ab65015e70ca98 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20Maty=C3=A1=C5=A1?= <martin.matyas@tietoevry.com>
+Date: Fri, 13 Nov 2026 14:36:18 +0100
+Subject: [PATCH 30/32] Emscripten: warp, the page runs a long loader at full
+ speed until a point (#3)
 
 A program with a long loader (a floppy boot that fills a RAM disk, a long
 tape) can run unthrottled, the emulator's max speed, until it reaches a
@@ -25,16 +25,16 @@ without a pc test is checked at the end of every frame. The requests go
 through the emulation thread between instructions, as the snapshot and
 media services do.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/emulator/mzarch/mzarch.c | 227 +++++++++++++++++++++++++++++++++++
  1 file changed, 227 insertions(+)
 
 diff --git a/src/emulator/mzarch/mzarch.c b/src/emulator/mzarch/mzarch.c
-index 76d8a96..ab09e57 100644
+index 209affea..9ca9b22d 100644
 --- a/src/emulator/mzarch/mzarch.c
 +++ b/src/emulator/mzarch/mzarch.c
-@@ -94,6 +94,14 @@ st_mzarch_main g_mzarch_main;
+@@ -149,6 +149,14 @@ void mzarch_post_insn_hooks_recompute(void)
   * requestu z paused stavu. */
  static void mzarch_main_reset(void);
  
@@ -48,8 +48,8 @@ index 76d8a96..ab09e57 100644
 +
  static inline void mzarch_main_event_callback_20ms(unsigned event_ticks)
  {
-     audiolog_finish_20ms_frame(gdg_compute_total_ticks(event_ticks));
-@@ -112,6 +120,10 @@ static inline void mzarch_main_event_callback_20ms(unsigned event_ticks)
+     /* echo kazety: hrany signálu pásky za tento snímek ještě do jeho zvukového logu */
+@@ -169,6 +177,10 @@ static inline void mzarch_main_event_callback_20ms(unsigned event_ticks)
          };
      };
  
@@ -60,7 +60,7 @@ index 76d8a96..ab09e57 100644
      customspeed_event_set_next();
      framebudef_set_flag_20ms_passed();
  
-@@ -1282,6 +1294,212 @@ static void mzarch_wasm_snapshot_service(int op)
+@@ -2343,6 +2355,212 @@ static void mzarch_wasm_snapshot_service(int op)
      g_emulator.snapshot_safepoint = saved_sp;
      __atomic_store_n(&g_mzwasm_snap_status, res == SNAPSHOT_OK ? 2 : -(int) res, __ATOMIC_SEQ_CST);
  }
@@ -273,7 +273,7 @@ index 76d8a96..ab09e57 100644
  #endif
  
  void mzarch_main(void)
-@@ -1320,9 +1538,18 @@ void mzarch_main(void)
+@@ -2466,9 +2684,18 @@ void mzarch_main(void)
              int op = __atomic_exchange_n(&g_mzwasm_media_op, MZWASM_MEDIA_NONE, __ATOMIC_SEQ_CST);
              if (op) mzarch_wasm_media_service(op);
          };
@@ -292,6 +292,3 @@ index 76d8a96..ab09e57 100644
  
  #ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
          /* BP enforcement check před vykonáním instrukce.
--- 
-2.43.0
-

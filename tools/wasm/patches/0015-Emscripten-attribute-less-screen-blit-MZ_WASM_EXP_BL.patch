@@ -1,7 +1,7 @@
-From 87075ddeabc95c282a5b70d39b528ea67e0100e5 Mon Sep 17 00:00:00 2001
+From c86505e35e9c67c179ff2fd0cb45f20d2bfd1466 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 16:58:51 +0200
-Subject: [PATCH 22/35] Emscripten: attribute-less screen blit
+Subject: [PATCH 15/32] Emscripten: attribute-less screen blit
  (MZ_WASM_EXP_BLIT)
 
 Draw the emulator screen as one triangle generated from gl_VertexID (no
@@ -18,7 +18,7 @@ attributes.
  5 files changed, 97 insertions(+), 3 deletions(-)
 
 diff --git a/src/iface-video/sdl3/iface_video_sdl3.c b/src/iface-video/sdl3/iface_video_sdl3.c
-index c9a9f97..3920d89 100644
+index 05a7b2f4..d80046ff 100644
 --- a/src/iface-video/sdl3/iface_video_sdl3.c
 +++ b/src/iface-video/sdl3/iface_video_sdl3.c
 @@ -1,6 +1,9 @@
@@ -31,7 +31,7 @@ index c9a9f97..3920d89 100644
  #include <glib.h>
  #include <stdint.h>
  #include "iface/iface_video.h"
-@@ -347,4 +350,71 @@ void video_sdl3_set_GL_swap_interval(int value)
+@@ -362,4 +365,71 @@ void video_sdl3_set_GL_swap_interval(int value)
              display_set_framerate_mode(DISPLAY_FRAMERATE_MODE_VSYNC);
          };
      };
@@ -106,7 +106,7 @@ index c9a9f97..3920d89 100644
 +}
 +#endif /* __EMSCRIPTEN__ */
 diff --git a/src/iface-video/sdl3/iface_video_sdl3.h b/src/iface-video/sdl3/iface_video_sdl3.h
-index 72568c0..11abc54 100644
+index 72568c02..11abc542 100644
 --- a/src/iface-video/sdl3/iface_video_sdl3.h
 +++ b/src/iface-video/sdl3/iface_video_sdl3.h
 @@ -23,4 +23,10 @@ extern "C"
@@ -121,10 +121,10 @@ index 72568c0..11abc54 100644
 +#endif
  #endif /* IFACE_VIDEO_SDL3_H */
 diff --git a/src/iface-video/sdlapp/sdlapp_imgui_video.cpp b/src/iface-video/sdlapp/sdlapp_imgui_video.cpp
-index 7636ba1..888f258 100644
+index 1b3c5227..5f858202 100644
 --- a/src/iface-video/sdlapp/sdlapp_imgui_video.cpp
 +++ b/src/iface-video/sdlapp/sdlapp_imgui_video.cpp
-@@ -147,7 +147,14 @@ static void video_sdlapp_imgui_render_cb(SdlAppWindow *win, gpointer user_data)
+@@ -191,7 +191,14 @@ static void video_sdlapp_imgui_render_cb(SdlAppWindow *win, gpointer user_data)
          }
      };
  
@@ -140,7 +140,7 @@ index 7636ba1..888f258 100644
      // TODO: chtelo by to merit presneji a az po vyrenderovani obrazu
      // Pokud je nastaveno Custom FPS, tak pockame pozadovanou dobu
 diff --git a/src/ui-imgui/bootstrap/myimgui.cpp b/src/ui-imgui/bootstrap/myimgui.cpp
-index f1cbd30..9ee6a1e 100644
+index 6d24094c..c25bffdd 100644
 --- a/src/ui-imgui/bootstrap/myimgui.cpp
 +++ b/src/ui-imgui/bootstrap/myimgui.cpp
 @@ -19,6 +19,11 @@
@@ -152,10 +152,10 @@ index f1cbd30..9ee6a1e 100644
 +#include "iface-video/sdl3/iface_video_sdl3.h"
 +}
 +#endif
- #include "ui-imgui/filechooser/res/CustomFont.cpp"
- #include "ui-imgui/filechooser/res/CustomFont.h"
  
-@@ -550,7 +555,10 @@ static void myimgui_rendering_sdl3_opengl(SdlAppWindow *win, gpointer user_data)
+ #include "main.h"  /* g_sdlapp */
+ #include "ui-imgui/cmt/cmt_window.h" /* imgui_cmt_window_os_drop_event() */
+@@ -577,7 +582,10 @@ static void myimgui_rendering_sdl3_opengl(SdlAppWindow *win, gpointer user_data)
          glClearColor(gui->bg.r, gui->bg.g, gui->bg.b, gui->bg.a);
          glClear(GL_COLOR_BUFFER_BIT);
      }
@@ -168,10 +168,10 @@ index f1cbd30..9ee6a1e 100644
  
      if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
 diff --git a/src/ui-imgui/main_window.cpp b/src/ui-imgui/main_window.cpp
-index 4ddef15..4e8d11c 100644
+index 7c46a628..d6542978 100644
 --- a/src/ui-imgui/main_window.cpp
 +++ b/src/ui-imgui/main_window.cpp
-@@ -197,7 +197,10 @@ static void ShowFullScreenImageEmulatorWindow(GLuint texture)
+@@ -321,7 +321,10 @@ static void ShowFullScreenImageEmulatorWindow(GLuint texture)
          ImGui::OpenPopup("EmulatorPopupMenu");
      };
  
@@ -180,9 +180,6 @@ index 4ddef15..4e8d11c 100644
 +        ImGui::Image(texture, ImVec2(viewport->Size.x, viewport->Size.y));
 +    else
 +        ImGui::Dummy(ImVec2(viewport->Size.x, viewport->Size.y)); /* screen drawn by the GL blit before ImGui */
-     ImGui::PopStyleVar(2);
- 
-     // bool isPopupOpen = ImGui::IsPopupOpen("ContextMenu", ImGuiPopupFlags_AnyPopup);
--- 
-2.43.0
-
+     /* Scanlines CRT přes obraz (jen zobrazení; indikátory níže i ostatní okna zůstávají nad nimi) */
+     imgui_scanlines_overlay();
+     /* REC indikátor v pravém horním rohu obrazu (jen UI, do nahrávky se nedostane) */

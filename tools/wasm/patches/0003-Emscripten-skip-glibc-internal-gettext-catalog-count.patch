@@ -1,14 +1,14 @@
-From 7bd2a8cbf82dd8513eeff8ae85aced83997b7bd4 Mon Sep 17 00:00:00 2001
+From e008046e6fa61eda585bbbc5dd5da9e89c008056 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 10:02:14 +0200
-Subject: [PATCH 03/35] Emscripten: skip glibc-internal gettext catalog counter
+Subject: [PATCH 03/32] Emscripten: skip glibc-internal gettext catalog counter
 
 ---
  src/emulator/i18n_lang.c | 2 ++
  1 file changed, 2 insertions(+)
 
 diff --git a/src/emulator/i18n_lang.c b/src/emulator/i18n_lang.c
-index c4c1e77..1895d85 100644
+index c4c1e771..1895d85d 100644
 --- a/src/emulator/i18n_lang.c
 +++ b/src/emulator/i18n_lang.c
 @@ -140,7 +140,9 @@ void i18n_lang_set(en_I18N_LANG lang)
@@ -21,6 +21,3 @@ index c4c1e77..1895d85 100644
 +#endif
      }
  }
--- 
-2.43.0
-

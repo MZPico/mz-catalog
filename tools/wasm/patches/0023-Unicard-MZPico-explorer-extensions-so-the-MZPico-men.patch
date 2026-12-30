@@ -1,7 +1,7 @@
-From 601c4d14def6dfba679b194adfa0bb5e88884585 Mon Sep 17 00:00:00 2001
+From fa58715c3656d47a1ce21bc254cec4f7130e4b99 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Tue, 15 Sep 2026 09:28:13 +0200
-Subject: [PATCH 30/35] Unicard: MZPico explorer extensions so the MZPico
+Subject: [PATCH 23/32] Unicard: MZPico explorer extensions so the MZPico
  menu/explorer run in the emulator
 
 In [UNICARD] mzpico_mode: LISTVOL (0x90, "sd:"), GETCONFIG (0x92, [menu]
@@ -14,36 +14,17 @@ headless over the MCP pipe.
 
 Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
 ---
- src/emulator/hw-generic/unicard/unicard.c    |  8 ++++
- src/emulator/hw-generic/unicard/unimgr.c     | 20 ++++++++-
- src/emulator/hw-generic/unicard/unimgr_net.c | 43 +++++++++++++++++++-
- src/emulator/hw-generic/unicard/unimgr_net.h |  2 +
- 4 files changed, 70 insertions(+), 3 deletions(-)
+ .../unicard/fw/uc1_rev60/uc1_rev60_repo.c     | 20 ++++++++-
+ .../hw-generic/unicard/unicard_hostfs.c       |  9 ++++
+ src/emulator/hw-generic/unicard/unimgr_net.c  | 43 ++++++++++++++++++-
+ src/emulator/hw-generic/unicard/unimgr_net.h  |  2 +
+ 4 files changed, 71 insertions(+), 3 deletions(-)
 
-diff --git a/src/emulator/hw-generic/unicard/unicard.c b/src/emulator/hw-generic/unicard/unicard.c
-index 1101ac1..c9c089b 100644
---- a/src/emulator/hw-generic/unicard/unicard.c
-+++ b/src/emulator/hw-generic/unicard/unicard.c
-@@ -993,6 +993,14 @@ static char* unicard_normalize_emu_path ( const char *emu_path, int *escape_dete
- 
-     if ( !emu_path || emu_path[0] == 0x00 ) return naked;
- 
-+    /* MZPico volume prefixes: "sd:/x" and "flash:/x" both map onto the SD
-+     * root (the MZPico menu/explorer address every path this way). */
-+    if ( g_unicard_mzpico_mode ) {
-+        if ( !g_ascii_strncasecmp ( emu_path, "sd:", 3 ) ) emu_path += 3;
-+        else if ( !g_ascii_strncasecmp ( emu_path, "flash:", 6 ) ) emu_path += 6;
-+        if ( emu_path[0] == 0x00 ) return naked;
-+    }
-+
-     /* Pre-sanitization: backslash -> forward slash. Reálná Unicarta
-      * separátor backslash nezná, ale guest SW může omylem poslat
-      * Windows-style cestu. Pro účely detekce traversal je nutné mít
-diff --git a/src/emulator/hw-generic/unicard/unimgr.c b/src/emulator/hw-generic/unicard/unimgr.c
-index 859a2ed..195050b 100644
---- a/src/emulator/hw-generic/unicard/unimgr.c
-+++ b/src/emulator/hw-generic/unicard/unimgr.c
-@@ -326,7 +326,7 @@ st_UNIMGR g_unimgr;
+diff --git a/src/emulator/hw-generic/unicard/fw/uc1_rev60/uc1_rev60_repo.c b/src/emulator/hw-generic/unicard/fw/uc1_rev60/uc1_rev60_repo.c
+index df5c7252..87280192 100644
+--- a/src/emulator/hw-generic/unicard/fw/uc1_rev60/uc1_rev60_repo.c
++++ b/src/emulator/hw-generic/unicard/fw/uc1_rev60/uc1_rev60_repo.c
+@@ -365,7 +365,7 @@ static st_UNIMGR g_unimgr;
  
  /* MZPico NET extension glue (unimgr_net.c): output staging, async state,
   * and the vendor error code reported in status byte 2. */
@@ -52,7 +33,7 @@ index 859a2ed..195050b 100644
  static int g_net_async = 0;
  static uint8_t g_net_err = 0;
  
-@@ -352,6 +352,7 @@ static void unimgr_net_finish ( int r, int len ) {
+@@ -391,6 +391,7 @@ static void unimgr_net_finish ( int r, int len ) {
  
  static void unimgr_net_do_exec ( void ) {
      int len = 0;
@@ -60,13 +41,13 @@ index 859a2ed..195050b 100644
      int r = unimgr_net_exec ( g_unimgr.cmd, g_unimgr.buf_byte, g_net_out, &len );
      if ( r == -1 ) {
          g_net_async = 1;
-@@ -780,7 +781,21 @@ static void do_cmdREADDIR ( en_UNIMGR_CMDSTATE cmd_phase ) {
+@@ -1235,7 +1236,21 @@ static void do_cmdREADDIR ( en_UNIMGR_CMDSTATE cmd_phase ) {
          g_unimgr.cmd = cmdREADDIR;
          st_UNICARD_FILINFO finfo;
          int eof = 0;
--        g_unimgr.ff_res = unicard_dir_read_filinfo ( &g_unimgr.dir, &finfo, &eof );
+-        g_unimgr.ff_res = repo_dir_read_filinfo ( &g_unimgr.dir, &finfo, &eof );
 +        for ( ;; ) {
-+            g_unimgr.ff_res = unicard_dir_read_filinfo ( &g_unimgr.dir, &finfo, &eof );
++            g_unimgr.ff_res = repo_dir_read_filinfo ( &g_unimgr.dir, &finfo, &eof );
 +            if ( FR_OK != g_unimgr.ff_res || eof || !g_unicard_mzpico_mode ) break;
 +            /* MZPico explorer view: hide the emulator's runtime dir, the
 +             * embedded '@' images and the explorer's own state file; with
@@ -83,16 +64,43 @@ index 859a2ed..195050b 100644
          if ( FR_OK != g_unimgr.ff_res ) {
              g_unimgr.sts_err = UNIMGR_STS_ERROR;
              g_unimgr.cmd_phase = UNIMGR_CMDSTATE_DONE;
-@@ -1429,6 +1444,7 @@ static uint8_t unimgr_read_STATUS ( void ) {
+@@ -1830,6 +1845,7 @@ static uint8_t unimgr_read_STATUS ( void ) {
              if ( UNIMGR_CMDSTATE_PARAMRQ == g_unimgr.cmd_phase ) ret |= 0x01; // 0. bit - BUSY(paramRQ)=1
  
              if ( UNIMGR_CMDSTATE_DOUTRQ == g_unimgr.cmd_phase ) ret |= 0x02; // 1. bit - CMD_OUTPUT=1
 +            if ( g_unimgr_mzpico_stream && UNIMGR_CMDSTATE_DOUTRQ == g_unimgr.cmd_phase ) ret |= 0x04; // MZPico GETCONFIG record stream
  
-             if ( EXIT_SUCCESS == unicard_dir_is_open ( &g_unimgr.dir ) ) ret |= 0x04; // 2. bit - READDIR_DATA=1
+             if ( EXIT_SUCCESS == repo_dir_is_open ( &g_unimgr.dir ) ) ret |= 0x04; // 2. bit - READDIR_DATA=1
  
+diff --git a/src/emulator/hw-generic/unicard/unicard_hostfs.c b/src/emulator/hw-generic/unicard/unicard_hostfs.c
+index 735cdc07..ab5400d3 100644
+--- a/src/emulator/hw-generic/unicard/unicard_hostfs.c
++++ b/src/emulator/hw-generic/unicard/unicard_hostfs.c
+@@ -40,6 +40,7 @@
+ 
+ #include "unicard.h"
+ #include "unicard_hostfs.h"
++#include "unimgr_net.h" /* g_unicard_mzpico_mode */
+ 
+ 
+ /**
+@@ -68,6 +69,14 @@ static char* unicard_normalize_emu_path ( const char *emu_path, int *escape_dete
+ 
+     if ( !emu_path || emu_path[0] == 0x00 ) return naked;
+ 
++    /* MZPico volume prefixes: "sd:/x" and "flash:/x" both map onto the SD
++     * root (the MZPico menu/explorer address every path this way). */
++    if ( g_unicard_mzpico_mode ) {
++        if ( !g_ascii_strncasecmp ( emu_path, "sd:", 3 ) ) emu_path += 3;
++        else if ( !g_ascii_strncasecmp ( emu_path, "flash:", 6 ) ) emu_path += 6;
++        if ( emu_path[0] == 0x00 ) return naked;
++    }
++
+     /* Pre-sanitization: backslash -> forward slash. Reálná Unicarta
+      * separátor backslash nezná, ale guest SW může omylem poslat
+      * Windows-style cestu. Pro účely detekce traversal je nutné mít
 diff --git a/src/emulator/hw-generic/unicard/unimgr_net.c b/src/emulator/hw-generic/unicard/unimgr_net.c
-index 620ef7d..4ad1ebd 100644
+index 620ef7dc..4ad1ebdc 100644
 --- a/src/emulator/hw-generic/unicard/unimgr_net.c
 +++ b/src/emulator/hw-generic/unicard/unimgr_net.c
 @@ -389,13 +389,26 @@ static uint32_t avail_frame ( void ) {
@@ -159,7 +167,7 @@ index 620ef7d..4ad1ebd 100644
              memset ( out, 0, 16 );
              out[0] = 1;                  /* extensions protocol revision */
 diff --git a/src/emulator/hw-generic/unicard/unimgr_net.h b/src/emulator/hw-generic/unicard/unimgr_net.h
-index b764624..965af3a 100644
+index b7646247..965af3ac 100644
 --- a/src/emulator/hw-generic/unicard/unimgr_net.h
 +++ b/src/emulator/hw-generic/unicard/unimgr_net.h
 @@ -26,6 +26,8 @@ extern "C" {
@@ -171,6 +179,3 @@ index b764624..965af3a 100644
      extern const char *unicard_get_net_relay ( void );   /* [UNICARD] net_relay, host:port */
  
      extern void unimgr_net_reset ( void );
--- 
-2.43.0
-

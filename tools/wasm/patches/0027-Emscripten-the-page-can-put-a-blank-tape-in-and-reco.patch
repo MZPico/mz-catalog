@@ -1,7 +1,7 @@
-From 2bc0027329c70eef4076d99ca24076a02523874b Mon Sep 17 00:00:00 2001
+From 9dbe9c4a3b1b3b1f6d99ecf8a69b84012be7efd8 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Sat, 31 Oct 2026 18:03:11 +0100
-Subject: [PATCH 35/35] Emscripten: the page can put a blank tape in and record
+Subject: [PATCH 27/32] Emscripten: the page can put a blank tape in and record
  onto it
 
 CMT_REC hands cmt_record_to_file() a path in the machine's file system, so
@@ -12,10 +12,10 @@ take the result back afterwards.
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/src/emulator/mzarch/mzarch.c b/src/emulator/mzarch/mzarch.c
-index 4fed259..76d8a96 100644
+index 442a6f4a..b9f87e54 100644
 --- a/src/emulator/mzarch/mzarch.c
 +++ b/src/emulator/mzarch/mzarch.c
-@@ -1133,6 +1133,7 @@ enum {
+@@ -2170,6 +2170,7 @@ enum {
      MZWASM_MEDIA_CMT_INSERT,     /* path = a tape for the deck (empty = eject), arg = 1 to start it */
      MZWASM_MEDIA_CMT_CTL,        /* arg: 0 stop, 1 play, 2 pause, 3 continue */
      MZWASM_MEDIA_CMT_HACK,       /* arg = 1 to keep the instant load, 0 to make the ROM read the tape */
@@ -23,7 +23,7 @@ index 4fed259..76d8a96 100644
  };
  
  static volatile int g_mzwasm_media_op = MZWASM_MEDIA_NONE;
-@@ -1142,7 +1143,7 @@ static char g_mzwasm_media_path[MZWASM_MEDIA_PATH_MAX];
+@@ -2179,7 +2180,7 @@ static char g_mzwasm_media_path[MZWASM_MEDIA_PATH_MAX];
  
  EMSCRIPTEN_KEEPALIVE int mz_wasm_media_request(int op, int arg, const char *path)
  {
@@ -32,7 +32,7 @@ index 4fed259..76d8a96 100644
      if (__atomic_load_n(&g_mzwasm_media_status, __ATOMIC_SEQ_CST) == 1) return 1;
      g_mzwasm_media_arg = arg;
      g_mzwasm_media_path[0] = 0;
-@@ -1235,6 +1236,9 @@ static void mzarch_wasm_media_service(int op)
+@@ -2274,6 +2275,9 @@ static void mzarch_wasm_media_service(int op)
          case MZWASM_MEDIA_CMT_HACK:
              cmthack_load_rom_patch(g_mzwasm_media_arg ? 1 : 0);
              break;
@@ -42,6 +42,3 @@ index 4fed259..76d8a96 100644
          default:
              ok = 0;
              break;
--- 
-2.43.0
-

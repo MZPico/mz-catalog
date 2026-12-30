@@ -1,7 +1,7 @@
-From 285098f1b74427ce5bd29cadc7f4611ab3fb9418 Mon Sep 17 00:00:00 2001
+From e559fcdf10bc37c5358f3c7beaab702074c35a4b Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Sat, 31 Oct 2026 14:10:11 +0100
-Subject: [PATCH 33/35] Emscripten: the page says what the tape holds, and what
+Subject: [PATCH 25/32] Emscripten: the page says what the tape holds, and what
  to run
 
 The ROM's tape load opened a file chooser over the screen when nothing was
@@ -14,28 +14,28 @@ Two media ops carry that from the page: TAPE sets what the tape load finds,
 RUN_MZF resets into an MZF and runs it, the same path --run-mzf takes, so a
 program can be started in a machine that is already running.
 ---
- src/emulator/hw-generic/cmt/cmthack.c         |  21 ++-
+ src/emulator/hw-generic/cmt/cmthack.c         |  33 +++-
  src/emulator/hw-generic/cmt/cmthack.h         |   1 +
  src/emulator/mzarch/mzarch.c                  |  24 ++-
  ...-the-page-can-change-while-the-machi.patch | 156 ++++++++++++++++++
- 4 files changed, 198 insertions(+), 4 deletions(-)
+ 4 files changed, 208 insertions(+), 6 deletions(-)
  create mode 100644 tools/wasm/patches/0030-Emscripten-media-the-page-can-change-while-the-machi.patch
 
 diff --git a/src/emulator/hw-generic/cmt/cmthack.c b/src/emulator/hw-generic/cmt/cmthack.c
-index a319eb9..7e0ab04 100644
+index fc83ae96..731cac34 100644
 --- a/src/emulator/hw-generic/cmt/cmthack.c
 +++ b/src/emulator/hw-generic/cmt/cmthack.c
-@@ -51,6 +51,7 @@
+@@ -56,6 +56,7 @@
  #include "baseui/baseui.h"
  #include "baseui/baseui_filechooser.h"
  #include "libs/sdlapp/sdlapp_options.h"
 +#include "libs/sdlapp/sdlapp_options.h"
  #include "libs/generic_driver/generic_driver.h"
- #include "generic_driver/memory_driver.h"
+ #include "libs/generic_driver/memory_driver.h"
  #include "libs/mzf/mzf.h"
-@@ -152,6 +153,18 @@ void cmthack_result(en_LOADRET result)
-  * Pozadavek na precteni headeru z CMT
-  *
+@@ -1000,6 +1001,18 @@ static void cmthack_tape_read_body(unsigned reg_hl, unsigned reg_bc)
+  * @par Side effects Pozastaví zvuk a měření po dobu dialogu, zapisuje do RAM
+  *      a registrů CPU, při headless výpis na stderr.
   */
 +/* The embedding page can answer the ROM's tape request itself: it puts an MZF
 + * where the machine can read it and names it here, so no chooser is needed.
@@ -51,47 +51,65 @@ index a319eb9..7e0ab04 100644
 +
  void cmthack_load_file(void)
  {
-     iface_audio_pause_emulation(1);
-@@ -161,9 +174,13 @@ void cmthack_load_file(void)
+ #ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
+@@ -1028,7 +1041,22 @@ void cmthack_load_file(void)
+         return;
+     };
  
-     /* --cmthack-autofile <path>: answer the ROM's tape request with this file
-      * instead of opening the chooser (headless automation / scripted runs). */
--    const char *autofile = sdlapp_option_value("--cmthack-autofile");
+-    if (!baseui_filechooser_can_wait())
++    /* --cmthack-autofile <path>: answer the ROM's tape request with this file
++     * instead of opening the chooser (headless automation / scripted runs);
++     * cmthack_set_autofile() is the same answer set by the embedding page. */
 +    const char *autofile = g_cmthack_autofile ? g_cmthack_autofile : sdlapp_option_value("--cmthack-autofile");
++
 +    /* kiosk: the host page decides what the tape holds — never a file chooser
 +     * over the screen; with nothing set the load just breaks, as an empty
 +     * tape deck would. */
-     char *filename = autofile ? g_strdup(autofile)
--                              : baseui_filechooser_open_file_wait(_("Select a MZF File"), ".mzf, .m12, .*", NULL, NULL, g_cmthack.last_filename, NULL);
-+                   : sdlapp_option_present("--kiosk") ? NULL
-+                   : baseui_filechooser_open_file_wait(_("Select a MZF File"), ".mzf, .m12, .*", NULL, NULL, g_cmthack.last_filename, NULL);
- 
-     if (filename == NULL)
++    if (!autofile && sdlapp_option_present("--kiosk"))
++    {
++        replay_cmthack_note(NULL);
++        cmthack_result(LOADRET_BREAK);
++        return;
++    };
++
++    if (!autofile && !baseui_filechooser_can_wait())
      {
+         /* Headless: dialog by nikdo nezavřel a EMU vlákno by stálo navždy. */
+         fprintf(stderr, "WARNING: CMT hack needs the GUI file dialog to load a tape file; "
+@@ -1044,9 +1072,6 @@ void cmthack_load_file(void)
+     emulator_measuring_maxspeed_stall_begin();
+     framebuffer_flush_full_screen();
+ 
+-    /* --cmthack-autofile <path>: answer the ROM's tape request with this file
+-     * instead of opening the chooser (headless automation / scripted runs). */
+-    const char *autofile = sdlapp_option_value("--cmthack-autofile");
+     char *filename = autofile ? g_strdup(autofile)
+                               : baseui_filechooser_open_file_wait(BASEUI_FCHOOSER_CAT_MZF, _("Select a MZF File"), ".mzf, .m12, .*", NULL, NULL, g_cmthack.last_filename, NULL);
+     /* Záznam vstupů: výběr (i zrušení) se uloží i s obsahem souboru. */
 diff --git a/src/emulator/hw-generic/cmt/cmthack.h b/src/emulator/hw-generic/cmt/cmthack.h
-index d35b4cf..094cc81 100644
+index 43066909..ef6980d7 100644
 --- a/src/emulator/hw-generic/cmt/cmthack.h
 +++ b/src/emulator/hw-generic/cmt/cmthack.h
-@@ -53,6 +53,7 @@ extern "C" {
-     extern void cmthack_exit ( void );
- 
-     extern void cmthack_load_file ( void );
+@@ -353,6 +353,7 @@ extern "C" {
+      * velikosti MZF, událost Event Vieweru) popisuje cmthack.c.
+      * @pre Vlákno emulátoru, HL ukazuje na cíl hlavičky v RAM.
+      */
 +    extern void cmthack_set_autofile ( const char *filepath );
      extern void cmthack_load_mzf_filename ( const char *filename );
-     extern void cmthack_read_mzf_body ( void );
  
+     /**
 diff --git a/src/emulator/mzarch/mzarch.c b/src/emulator/mzarch/mzarch.c
-index 4ecd273..7edc30a 100644
+index 812043a1..d65c584d 100644
 --- a/src/emulator/mzarch/mzarch.c
 +++ b/src/emulator/mzarch/mzarch.c
-@@ -1066,10 +1066,14 @@ static uint8_t mzarch_debug_dasm_read(uint16_t addr, void *user_data)
-     return memory_read_byte(addr);
+@@ -2090,11 +2090,14 @@ void mzarch_main_hw_reset_request(void)
+     s_hw_reset = true;
+     APP_MUTEX_UNLOCK(g_mzarch_main.reset_request_mutex);
  }
- 
 +/* The program to run after a reset: --run-mzf from the command line, or what
 + * the embedding page asked for last (MZWASM_MEDIA_RUN_MZF), which wins. */
 +static char g_mzarch_run_mzf[512];
-+
+ 
  /* CLI option --run-mzf: po resetu automaticky spustit zadaný MZF. */
  static void mzarch_rerun_mzf_after_reset(void)
  {
@@ -100,7 +118,7 @@ index 4ecd273..7edc30a 100644
      if (mzf_path)
      {
          g_print("CLI --run-mzf: %s\n", mzf_path);
-@@ -1124,6 +1128,8 @@ enum {
+@@ -2162,6 +2165,8 @@ enum {
      MZWASM_MEDIA_QD_MOUNT,       /* path (empty = eject) */
      MZWASM_MEDIA_QD_PROTECT,     /* arg = 0/1 */
      MZWASM_MEDIA_RESET,          /* arg = 1 to run the --run-mzf program again */
@@ -109,7 +127,7 @@ index 4ecd273..7edc30a 100644
  };
  
  static volatile int g_mzwasm_media_op = MZWASM_MEDIA_NONE;
-@@ -1133,7 +1139,7 @@ static char g_mzwasm_media_path[MZWASM_MEDIA_PATH_MAX];
+@@ -2171,7 +2176,7 @@ static char g_mzwasm_media_path[MZWASM_MEDIA_PATH_MAX];
  
  EMSCRIPTEN_KEEPALIVE int mz_wasm_media_request(int op, int arg, const char *path)
  {
@@ -118,8 +136,8 @@ index 4ecd273..7edc30a 100644
      if (__atomic_load_n(&g_mzwasm_media_status, __ATOMIC_SEQ_CST) == 1) return 1;
      g_mzwasm_media_arg = arg;
      g_mzwasm_media_path[0] = 0;
-@@ -1180,6 +1186,20 @@ static void mzarch_wasm_media_service(int op)
-             g_mzarch_main.reset_request = true;
+@@ -2219,6 +2224,21 @@ static void mzarch_wasm_media_service(int op)
+             g_atomic_int_set(&g_mzarch_main.reset_request_hint, 1);
              APP_MUTEX_UNLOCK(g_mzarch_main.reset_request_mutex);
              break;
 +        case MZWASM_MEDIA_TAPE:
@@ -134,6 +152,7 @@ index 4ecd273..7edc30a 100644
 +            APP_MUTEX_LOCK(g_mzarch_main.reset_request_mutex);
 +            g_mzarch_main.rerun_mzf_request = true;
 +            g_mzarch_main.reset_request = true;
++            g_atomic_int_set(&g_mzarch_main.reset_request_hint, 1);
 +            APP_MUTEX_UNLOCK(g_mzarch_main.reset_request_mutex);
 +            break;
          default:
@@ -141,7 +160,7 @@ index 4ecd273..7edc30a 100644
              break;
 diff --git a/tools/wasm/patches/0030-Emscripten-media-the-page-can-change-while-the-machi.patch b/tools/wasm/patches/0030-Emscripten-media-the-page-can-change-while-the-machi.patch
 new file mode 100644
-index 0000000..e0d3165
+index 00000000..e0d31654
 --- /dev/null
 +++ b/tools/wasm/patches/0030-Emscripten-media-the-page-can-change-while-the-machi.patch
 @@ -0,0 +1,156 @@
@@ -301,6 +320,3 @@ index 0000000..e0d3165
 +-- 
 +2.43.0
 +
--- 
-2.43.0
-

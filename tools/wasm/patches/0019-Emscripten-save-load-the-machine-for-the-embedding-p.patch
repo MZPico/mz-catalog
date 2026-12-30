@@ -1,7 +1,7 @@
-From b81aded107a1740183ed97d8fe6d0968c4c67adb Mon Sep 17 00:00:00 2001
+From 8272f865592e8a9f51feb46d3d66d3f796d800e0 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Thu, 10 Sep 2026 17:01:19 +0200
-Subject: [PATCH 26/35] Emscripten: save/load the machine for the embedding
+Subject: [PATCH 19/32] Emscripten: save/load the machine for the embedding
  page (mz_wasm_snapshot_*)
 
 The page asks with mz_wasm_snapshot_request(1=save, 2=load) and polls
@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
  2 files changed, 61 insertions(+), 2 deletions(-)
 
 diff --git a/src/emulator/mzarch/mzarch.c b/src/emulator/mzarch/mzarch.c
-index 501f6b9..0a65e56 100644
+index 7367bd4c..a375616a 100644
 --- a/src/emulator/mzarch/mzarch.c
 +++ b/src/emulator/mzarch/mzarch.c
-@@ -1094,6 +1094,54 @@ EMSCRIPTEN_KEEPALIVE int mz_wasm_restart(void)
+@@ -2132,6 +2132,54 @@ EMSCRIPTEN_KEEPALIVE int mz_wasm_restart(void)
      APP_MUTEX_UNLOCK(g_mzarch_main.reset_request_mutex);
      return 0;
  }
@@ -76,8 +76,8 @@ index 501f6b9..0a65e56 100644
  #endif
  
  void mzarch_main(void)
-@@ -1120,6 +1168,14 @@ void mzarch_main(void)
-             APP_MUTEX_UNLOCK(g_mzarch_main.reset_request_mutex);
+@@ -2243,6 +2291,14 @@ void mzarch_main(void)
+             };
          };
  
 +#ifdef __EMSCRIPTEN__
@@ -92,10 +92,10 @@ index 501f6b9..0a65e56 100644
  
  #ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
 diff --git a/src/emulator/snapshot/snapshot_mgr.c b/src/emulator/snapshot/snapshot_mgr.c
-index ce03bcd..89f124a 100644
+index 7d28bcb8..b0efb508 100644
 --- a/src/emulator/snapshot/snapshot_mgr.c
 +++ b/src/emulator/snapshot/snapshot_mgr.c
-@@ -564,8 +564,11 @@ static en_SNAPSHOT_RESULT snapshot_load_through_io(snapshot_io_t *io)
+@@ -964,8 +964,11 @@ en_SNAPSHOT_RESULT snapshot_checkpoint_load(const st_SNAPSHOT_RAW *raw, unsigned
  
  en_SNAPSHOT_RESULT snapshot_load(const char *filepath)
  {
@@ -109,6 +109,3 @@ index ce03bcd..89f124a 100644
  
      /* 2. Otevřít ZIP archiv pro čtení */
      snapshot_io_t *io = snapshot_io_open_read(filepath);
--- 
-2.43.0
-

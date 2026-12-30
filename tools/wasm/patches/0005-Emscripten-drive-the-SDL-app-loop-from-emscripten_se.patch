@@ -1,7 +1,7 @@
-From 91e732e5d944e9f9abc26a0d70eb67d44dde2af7 Mon Sep 17 00:00:00 2001
+From b978f4fb14a061105b0ae5acd3f49128f6627e11 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 10:43:25 +0200
-Subject: [PATCH 05/35] Emscripten: drive the SDL app loop from
+Subject: [PATCH 05/32] Emscripten: drive the SDL app loop from
  emscripten_set_main_loop (poll mode, RAF-paced)
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 05/35] Emscripten: drive the SDL app loop from
  1 file changed, 25 insertions(+), 1 deletion(-)
 
 diff --git a/src/libs/sdlapp/sdlapp.c b/src/libs/sdlapp/sdlapp.c
-index 03d7860..2e7900d 100644
+index 618481e2..e2bc7b21 100644
 --- a/src/libs/sdlapp/sdlapp.c
 +++ b/src/libs/sdlapp/sdlapp.c
 @@ -29,6 +29,9 @@
@@ -22,7 +22,7 @@ index 03d7860..2e7900d 100644
  
  /* ======================================================================
   * Interní: SDL timer callback — doručí event do hlavního vlákna
-@@ -327,7 +330,6 @@ static gboolean sdlapp_poll_events(SdlApp *app)
+@@ -346,7 +349,6 @@ static gboolean sdlapp_poll_events(SdlApp *app)
  void sdlapp_iteration(SdlApp *app)
  {
      sdlapp_poll_events(app);
@@ -30,7 +30,7 @@ index 03d7860..2e7900d 100644
      sdlapp_winmanager_process_render_for_all(app->manager);
  
      /* FPS limit — čekáme na zbývající čas do dalšího snímku */
-@@ -350,6 +352,19 @@ void sdlapp_iteration(SdlApp *app)
+@@ -369,6 +371,19 @@ void sdlapp_iteration(SdlApp *app)
  }
  
  /** @brief Spustí hlavní smyčku aplikace. */
@@ -50,7 +50,7 @@ index 03d7860..2e7900d 100644
  void sdlapp_run(SdlApp *app)
  {
      app->running = TRUE;
-@@ -357,10 +372,19 @@ void sdlapp_run(SdlApp *app)
+@@ -384,10 +399,19 @@ void sdlapp_run(SdlApp *app)
      /* Respektuj i quit_requested - pokud bylo ukončení vyžádáno ještě
       * před spuštěním smyčky (running se mezitím nastaví na TRUE), smyčka
       * se nesmí rozběhnout. */
@@ -69,7 +69,4 @@ index 03d7860..2e7900d 100644
 +#endif
  }
  
- /* ======================================================================
--- 
-2.43.0
-
+ /** @brief Nastaví callback rozběhu hlavní smyčky (viz sdlapp.h). */

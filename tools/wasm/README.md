@@ -47,18 +47,29 @@ and routes the comparators through a small adapter that carries them in
 ## Emulator patch series (`patches/`)
 
 The shipped `mz800emu.{js,wasm,data}` are built from upstream
-[mz800emu](https://github.com/michalhucik/mz800emu) at commit `cfe2bb3acd19`
-(2026-08-24) plus the patches in `patches/`, in order (`git am patches/*.patch`
+[mz800emu](https://github.com/michalhucik/mz800emu) at commit `706a74e5`
+(2026-12-30, five commits after v2.0.9) plus the patches in `patches/`, in order (`git am patches/*.patch`
 on a checkout of that commit reproduces the `wasm` branch, which is also
 published at https://github.com/MZPico/mz800emu/tree/wasm). They contain the
-Emscripten port (main loop, GLES 3.0 context, no curl/version check, audio
-callback and screen-upload changes, ImGui backend tweaks), `--kiosk`,
-`--cmthack-autofile`, the 8255 PA7/556 cursor-timer fix and the `--run-mzf`
-bootstrap fixes that reproduce the monitor ROM's program-entry state, a
+Emscripten port (main loop, GLES 3.0 context, no curl/version check,
+screen-upload changes, ImGui backend tweaks), `--kiosk`,
+`--cmthack-autofile`, the 8255 PA7/556 cursor-timer fix, a
 fixed-size SDL window (the Emscripten backend would follow browser resize
 events and shrink the GL buffer to the CSS size) and an attribute-less GL
 screen blit (`MZ_WASM_IMGUI_QUAD=1` restores ImGui's quad, which a Samsung
 Xclipse 940 / ANGLE-Vulkan driver renders half-corrupted).
+
+The series was rebased from upstream `cfe2bb3acd19` (2026-08-24) in December
+2026. Upstream had by then taken over what four audio-callback patches and
+the `--run-mzf` bootstrap patches did (its bootstrap reproduces the monitor
+ROM's program-entry state itself; a program is entered with interrupts
+disabled, as after a tape load), so those patches are gone, and so are
+`MZ800EMU_REALTIME` (headless runs are paced in real time upstream) and the
+`regions_list` limit fix. The tracepoint pipe commands are now
+`tracepoint_add` / `tracepoint_clear` / `tracepoint_read` /
+`tracepoint_config` (upstream has its own `trace_read`). The build preloads
+the fonts of upstream's new UI (Inter, JetBrains Mono, Lucide, DroidSans;
+not the 16 MB NotoSansJP).
 
 Native debugging recipe used for the bootstrap work: build natively
 (`cmake --build build --target mz800emu`), run the GUI under WSLg with

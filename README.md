@@ -198,11 +198,9 @@ mz800emu paces emulation on the audio callback, and SDL's hard-coded
 requests 512-frame buffers via `Module.ENV`. Scripts, cross file and
 stub libraries: `tools/wasm/`.
 The emulator source changes (Emscripten main loop, GLES 3.0 context, no
-curl/version check, audio callback that fills the whole device buffer,
-palette-LUT screen upload into a persistent texture, ImGui backend
-without per-frame GL state queries, `--kiosk`, and the `--run-mzf`
-bootstrap fixes that make it start programs the way the monitor ROM
-does) are published on the `wasm` branch of the MZPico fork,
+curl/version check, palette-LUT screen upload into a persistent
+texture, ImGui backend without per-frame GL state queries, `--kiosk`)
+are published on the `wasm` branch of the MZPico fork,
 <https://github.com/MZPico/mz800emu/tree/wasm>, and mirrored as a patch
 series against upstream in `tools/wasm/patches/` (base commit named in
 `tools/wasm/README.md`) — the complete corresponding source for the
