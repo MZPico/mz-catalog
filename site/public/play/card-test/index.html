@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8"><title>MZPico firmware UI (test page)</title>
+<meta name="robots" content="noindex, nofollow">
+<body style="background:#111;color:#ccc;font:14px monospace">
+<p style="text-align:center">MZPico firmware v0.8.0, the real menu, explorer and setup programs against the card's own code. Test page: click the screen, then use the keyboard. Starting a program does not work yet.</p>
+<canvas id="canvas" tabindex="0" style="display:block;margin:10px auto;background:#000;width:696px;height:432px"></canvas>
+<pre id="log"></pre>
+<script>
+const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
+(async () => {
+  const man = await (await fetch('demo.json')).json();
+  const blobs = await Promise.all(man.files.map(async (p) => [p, new Uint8Array(await (await fetch(p)).arrayBuffer())]));
+  const menu = new Uint8Array(await (await fetch('menu.mzf')).arrayBuffer());
+  log('demo card: ' + man.files.length + ' files');
+  window.Module = {
+    canvas: document.getElementById('canvas'),
+    arguments: ['--no-first-run-windows', '--no-save-ini', '--kiosk', '--run-mzf', '/media/menu.mzf'],
+    preRun: [() => {
+      ENV.SDL_AUDIO_DEVICE_SAMPLE_FRAMES = '1024';
+      ENV.MZPICO_CARD_SD = '/media/demo/sd';
+      ENV.MZPICO_CARD_FLASH = '/media/demo/flash';
+      const FS = Module.FS;
+      const mk = (d) => { try { FS.mkdir(d); } catch (e) { /* there already */ } };
+      mk('/media'); mk('/media/demo');
+      for (const d of man.dirs) mk('/media/' + d);
+      for (const [p, b] of blobs) FS.writeFile('/media/' + p, b);
+      FS.writeFile('/media/menu.mzf', menu);
+    }],
+    locateFile: (p) => '/play/emu/' + p,
+    print: (m) => log('out: ' + m),
+    printErr: (m) => { if (/MZPico|error|fail|abort/i.test(m)) log('err: ' + m); },
+    onRuntimeInitialized: () => { log('runtime up'); document.getElementById('canvas').focus(); },
+    onAbort: (w) => log('ABORT ' + w),
+  };
+  const s = document.createElement('script'); s.src = '/play/emu/mz800emu.js'; document.body.appendChild(s);
+})().catch((e) => log('FAILED ' + e));
+</script>
