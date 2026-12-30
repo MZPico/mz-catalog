@@ -93,7 +93,7 @@ const ui = {
     import { boot, running, frames, wake, reset as resetMachine, mountFloppy, ejectFloppy, mountQd, protectQd, runMzf,
       cmtInsert, cmtPlay, cmtStop, cmtRecord, cmtHack, cmtState, cmtPlaytime, setMuted, writeFile, readBack } from '../../lib/mz/emulator';
     import { defaults, toIni, mediaOf, argsOf, mediaPath, firmwareCard, type Machine } from '../../lib/mz/machine';
-    import { loadCard, CARD_MENU } from '../../lib/mz/cardfw';
+    import { loadCard, cardReset, CARD_MENU } from '../../lib/mz/cardfw';
 
     const drop = document.getElementById('drop')!;
     const ui = JSON.parse(drop.dataset.ui!) as Record<string, any>;
@@ -465,8 +465,8 @@ const ui = {
     }
 
 
-    // with the card's firmware a reset lands in the card's menu, as on the machine
-    $('emu-reset').addEventListener('click', () => resetMachine(!!machine.program || firmwareCard(machine)));
+    // with the card's firmware a reset goes through the ROM (its beep) into the card's menu, as on the machine
+    $('emu-reset').addEventListener('click', () => (firmwareCard(machine) && !machine.program ? cardReset() : resetMachine(!!machine.program)));
     let muted = false;
     $('emu-mute').addEventListener('click', () => { muted = !muted; setMuted(muted); });
     // The keyboard under the screen, and the data recorder under that.

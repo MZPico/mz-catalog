@@ -105,9 +105,9 @@ const productLd = {
   </section>
 
   <script>
-    import { boot, wake, reset } from '../../lib/mz/emulator';
+    import { boot, wake, frames } from '../../lib/mz/emulator';
     import { defaults, toIni, argsOf } from '../../lib/mz/machine';
-    import { loadCard, CARD_MENU } from '../../lib/mz/cardfw';
+    import { loadCard, cardReset, CARD_MENU } from '../../lib/mz/cardfw';
     import { keyboard } from '../../lib/mz/keyboard';
 
     const root = document.getElementById('live')!;
@@ -142,12 +142,16 @@ const productLd = {
         for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => wake(), { capture: true });
         wake();
         canvas.focus();
+        // Power-on as on the machine: once the emulation runs, through the ROM (its beep) into the menu.
+        const until = performance.now() + 8000;
+        while (frames() === 0 && performance.now() < until) await new Promise((r) => setTimeout(r, 100));
+        await cardReset();
       } catch (e) {
         status(`${ui.failed}: ${(e as Error)?.message ?? e}`);
       }
     });
-    // Reset and the menu again: the card's menu is the machine's program here.
-    $('live-back').addEventListener('click', () => { void reset(true); canvas.focus(); });
+    // Reset as with the card in the slot: the ROM and its beep, then the card's menu.
+    $('live-back').addEventListener('click', () => { void cardReset(); canvas.focus(); });
     $('live-fresh').addEventListener('click', () => { location.hash = 'live'; location.reload(); });
   </script>
 </Base>

@@ -91,7 +91,7 @@ extern "C" void mzpico_card_set_mount_hook(mzpico_mount_fn fn) { g_mount = fn; s
 #include <mutex>
 typedef void (*mzpico_cloud_fn)(int id, int kind, const char* path);   // kind 0 = folder list, 1 = file; path as the card sends it to the server ("/mz-800")
 static mzpico_cloud_fn g_cloud = nullptr;
-static struct { int id; int kind; CloudDirSink* dir; CloudFileSink* file; CloudCompleteFn done; void* ctx; bool busy; } g_creq = {};
+static struct { int id; int kind; CloudDirSink* dir; CloudFileSink* file; CloudCompleteFn done; void* ctx; bool busy; bool root; } g_creq = {};
 static int g_creq_ids = 0;
 static std::mutex g_cloud_mx;
 static bool g_cloud_ready = false;
@@ -110,8 +110,9 @@ static std::string cloud_path(const char* path) {
 static bool cloud_submit(int kind, const char* path, CloudDirSink* dir, CloudFileSink* file, CloudCompleteFn done, void* ctx) {
     if (!g_cloud || g_creq.busy) return false;
     { std::lock_guard<std::mutex> l(g_cloud_mx); g_cloud_ready = false; g_cloud_data.clear(); }
-    g_creq = { ++g_creq_ids, kind, dir, file, done, ctx, true };
-    g_cloud(g_creq.id, kind, cloud_path(path).c_str());
+    const std::string p = cloud_path(path);
+    g_creq = { ++g_creq_ids, kind, dir, file, done, ctx, true, p == "/" };
+    g_cloud(g_creq.id, kind, p.c_str());
     return true;
 }
 bool cloud_submit_dir(const char* path, CloudDirSink* sink, CloudCompleteFn done, void* ctx) { return cloud_submit(0, path, sink, nullptr, done, ctx); }
@@ -139,6 +140,8 @@ static void cloud_pump() {
     }
     g_creq.busy = false;
     if (rc == 0 && g_creq.kind == 0) {
+        // as cloud_fs.cpp parse_cloud_directory_json: ".." first in every folder but the root
+        if (!g_creq.root) g_creq.dir->add(g_creq.dir->ctx, "..", 2, true, 0);
         const char* p = (const char*) data.data(); const char* end = p + data.size();
         while (p < end) {
             const char* nl = (const char*) memchr(p, '\n', end - p); if (!nl) nl = end;

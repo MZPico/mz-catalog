@@ -9,6 +9,8 @@
 // own files in a folder of the SD card, and the answers to the card's cloud
 // requests (cloud:/ in the explorer).
 
+import { reset, runMzf } from './emulator';
+
 export const CARD_BASE = '/play/card/';
 const ROOT = '/media/card';
 export const CARD_SD = `${ROOT}/demo/sd`;
@@ -98,4 +100,29 @@ export async function loadCard(own: { name: string; bytes: Uint8Array }[] = []):
     }
   }
   return { files, dirs, env: { MZPICO_CARD_SD: CARD_SD, MZPICO_CARD_FLASH: CARD_FLASH }, hooks: cloudHooks() };
+}
+
+// ---- reset with the card in the slot ----
+// On the machine a reset runs the ROM first - that is where the beep comes
+// from - and the card's menu takes over from it. Starting the menu program
+// straight away (--run-mzf) skips the ROM and is silent. So the machine is
+// reset on its own, left to run until the ROM is past its beep, and only then
+// handed the menu. The address is in the MZ-800's ROM 9Z-504M (the IPL at
+// E8A4h, the instruction after CALL BEEP; about 0.3 s after the reset).
+const ROM_PAST_BEEP = 'pc == 0xE8A4';
+type WarpModule = { ccall?: (name: string, ret: string, types: string[], args: unknown[]) => unknown; _mz_wasm_warp_status?: () => number };
+
+/** Reset into the card's menu the way the machine does it: ROM, beep, menu. */
+export async function cardReset(): Promise<void> {
+  const M = (window as unknown as { Module?: WarpModule }).Module;
+  if (M?.ccall && M._mz_wasm_warp_status) {
+    await reset(false);
+    // watch for the address at normal speed (the second argument: no warp)
+    if (M.ccall('mz_wasm_warp_start', 'number', ['string', 'number'], [ROM_PAST_BEEP, 0]) === 0) {
+      const until = performance.now() + 3000;
+      while (performance.now() < until && M._mz_wasm_warp_status() === 1) await new Promise((r) => setTimeout(r, 15));
+      M.ccall('mz_wasm_warp_stop', 'number', [], []);
+    }
+  }
+  await runMzf(CARD_MENU);
 }
