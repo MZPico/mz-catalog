@@ -6,9 +6,9 @@ the real menu, explorer and setup programs (MZPico-800-Manager) run in the
 browser against the same code that answers them on the card. Ports 0x50/0x51
 go to it instead of the emulated Unicard.
 
-Status: a first working build (December 2026). The menu and Setup run in
-Chromium; starting a program from the menu does not work yet (the card's
-other devices are stubs, see below).
+Status (December 2026): the menu, the explorer and Setup run in Chromium, and
+programs start from them: a tape file is read through the card's ports, a
+disk image is put into the emulator's own drive and booted by the ROM.
 
 ## Pieces
 
@@ -29,7 +29,11 @@ other devices are stubs, see below).
   defines `PAGE_SIZE` and `NAME_MAX` as macros, the firmware has constants of
   those names). The firmware's mbedtls is needed (`MBEDTLS=<pico-sdk>/lib/mbedtls`
   when the firmware tree has no submodules checked out).
-- `make_demo.py [custom]` - writes the demo card: `demo/sd` and `demo/flash`.
+- `make_demo.py [custom]` - the demo card of the documentation screenshots
+  (made-up files): `demo/sd` and `demo/flash`.
+- `make_live_demo.py <catalog root> <out dir>` - the card of the live page:
+  programs from the catalog (the titles shown on the site that need no special
+  machine, and Bloxorz), the explorer's state, `demo.json` for the page.
 
 The snap z88dk sees its own `/tmp`: build under the home directory.
 
@@ -53,9 +57,11 @@ and the same code as an external process.
 
 ## Known gaps
 
-- A program picked in the menu or the explorer does not start: on the card the
-  launch resets the MZ and serves the program through its floppy, Quick Disk
-  or ROM devices, which are stubs here.
+- The card's floppy and Quick Disk are stand-ins: a mounted image goes to the
+  emulator's drive through `mzpico_card_set_mount_hook`. A folder mounted as a
+  disk is not supported, and a Quick Disk image has not been tried.
+- The card's RAM disks, SRAM disk and sound devices are not there (the
+  emulator's own RAM disk and sound are).
 - WiFi, cloud and the firmware update are canned or absent.
 - Nothing the visitor changes is kept: the card's files live in memory.
 

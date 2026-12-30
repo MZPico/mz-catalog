@@ -12,6 +12,7 @@
 #include "wifi_secret.hpp"
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <string>
 #include <fstream>
 #include <unistd.h>
@@ -46,10 +47,41 @@ static void load_config(const std::string& ini) {
 
 static UnicardDevice* g_dev = nullptr;
 
+// The card's floppy drives and Quick Disk are stand-ins here (stubs/device.hpp):
+// they only remember what is mounted. The emulator has real ones, so every
+// change of an image is handed to it (mzpico_card_set_mount_hook): the ROM can
+// then boot the disk the menu or the explorer has just mounted. A folder
+// mounted as a disk has no image file and leaves the emulator's drive empty.
+typedef void (*mzpico_mount_fn)(int kind, int drive, const char* host_path);   // kind 0 floppy (drive 0-3), 1 Quick Disk; "" = empty
+static mzpico_mount_fn g_mount = nullptr;
+static std::string g_root_sd, g_root_flash, g_seen_fd[4], g_seen_qd;
+static bool g_seen_any = false;
+
+static std::string host_path_of(const std::string& p, bool is_dir) {
+    if (p.empty() || is_dir) return "";
+    if (!strncasecmp(p.c_str(), "sd:", 3)) return g_root_sd + p.substr(3);
+    if (!strncasecmp(p.c_str(), "flash:", 6)) return g_root_flash + p.substr(6);
+    return "";
+}
+
+static void sync_mounts(bool all) {
+    if (!g_mount || !fdc || !qd) return;
+    for (int d = 0; d < 4; d++) {
+        const std::string h = host_path_of(fdc->currentImage(d), fdc->dir[d]);
+        if (all || h != g_seen_fd[d]) { g_seen_fd[d] = h; g_mount(0, d, h.c_str()); }
+    }
+    const std::string h = host_path_of(qd->currentImage(), qd->isDirMount());
+    if (all || h != g_seen_qd) { g_seen_qd = h; g_mount(1, 0, h.c_str()); }
+    g_seen_any = true;
+}
+
+extern "C" void mzpico_card_set_mount_hook(mzpico_mount_fn fn) { g_mount = fn; sync_mounts(true); }
+
 extern "C" int mzpico_card_init(const char* sd_dir, const char* flash_dir) {
     if (g_dev) return 0;
     if (!sd_dir || !flash_dir) return 2;
     ffstub_init(sd_dir, flash_dir);
+    g_root_sd = sd_dir; g_root_flash = flash_dir;
     strcpy(devices[0].name, "sd"); strcpy(devices[1].name, "flash"); device_count = 2;
     if (getenv("NOSD")) { strcpy(devices[0].name, "flash"); device_count = 1; }
     const bool on_flash = getenv("NOSD") || access((std::string(sd_dir) + "/mzpico.ini").c_str(), 0) != 0;   // as boot looks for it
@@ -68,15 +100,26 @@ extern "C" int mzpico_card_init(const char* sd_dir, const char* flash_dir) {
         wifi_secret::boot_resolve(pass, sizeof(pass));
     }
     static FDCDevice fdcdev; static QDDevice qddev; fdc = &fdcdev; qd = &qddev;
-    // as the demo ini configures them
-    fdcdev.setDriveConfig(0, "sd:/disks/cpm.dsk", 0, false); fdcdev.setDriveContent(0, "sd:/disks/cpm.dsk");
-    fdcdev.setDriveConfig(1, "sd:/disks/basic.dsk", 0, false); fdcdev.setDriveContent(1, "sd:/disks/basic.dsk");
+    {   // the drives as the ini configures them: [fdc] image_disk1..4, [qd] image
+        std::string a, v, sec, l;
+        std::ifstream f(std::string(on_flash ? flash_dir : sd_dir) + "/mzpico.ini");
+        while (std::getline(f, l)) {
+            const int t = form::ini_line(l.data(), l.data() + l.size(), a, v);
+            if (t == 1) { sec = a; continue; }
+            if (t != 2 || v.empty()) continue;
+            if (sec == "fdc" && a.size() == 11 && a.compare(0, 10, "image_disk") == 0 && a[10] >= '1' && a[10] <= '4') {
+                const uint8_t d = a[10] - '1';
+                fdcdev.setDriveConfig(d, v.c_str(), 0, false); fdcdev.setDriveContent(d, v.c_str());
+            } else if (sec == "qd" && a == "image") {
 #ifdef DRAFT
-    qddev.setConfig("sd:/qd/demo.mzq", false);
+                qddev.setConfig(v, false);
 #else
-    qddev.setConfigPath("sd:/qd/demo.mzq");
+                qddev.setConfigPath(v);
 #endif
-    qddev.setDriveContent("sd:/qd/demo.mzq");
+                qddev.setDriveContent(v);
+            }
+        }
+    }
     g_dev = new UnicardDevice();
     g_dev->init();
     g_dev->readConfig(nullptr);
@@ -94,5 +137,7 @@ extern "C" uint8_t mzpico_card_read(uint16_t port) {
 }
 
 extern "C" void mzpico_card_write(uint16_t port, uint8_t data) {
-    if (g_dev) g_dev->getWriteMappings()[port & 1].fn(g_dev, (uint8_t) port, data, (uint8_t) (port >> 8));
+    if (!g_dev) return;
+    g_dev->getWriteMappings()[port & 1].fn(g_dev, (uint8_t) port, data, (uint8_t) (port >> 8));
+    sync_mounts(false);
 }
