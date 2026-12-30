@@ -14,6 +14,7 @@
 #include <cstring>
 #include <strings.h>
 #include <string>
+#include <vector>
 #include <fstream>
 #include <unistd.h>
 
@@ -77,6 +78,105 @@ static void sync_mounts(bool all) {
 
 extern "C" void mzpico_card_set_mount_hook(mzpico_mount_fn fn) { g_mount = fn; sync_mounts(true); }
 
+// ---- the cloud: cloud:/ in the explorer ----
+// On the card core 0 fetches a folder list or a file from api.mzpico.com and
+// calls back when it has it. Here the host of the card does the fetching (in
+// the browser: the page) and this file keeps the firmware's side of it:
+// cloud_submit_dir/file take a request and hand it to the host
+// (mzpico_card_set_cloud_hook), the host answers with mzpico_card_cloud_done
+// from any thread, and the answer is delivered to the firmware's sink and
+// callback on the emulation thread, at the next access of the card's ports
+// (the MZ program polls them while it waits). One request at a time, as on
+// the card. Without a host hook the requests are refused (cloud busy).
+#include <mutex>
+typedef void (*mzpico_cloud_fn)(int id, int kind, const char* path);   // kind 0 = folder list, 1 = file; path as the card sends it to the server ("/mz-800")
+static mzpico_cloud_fn g_cloud = nullptr;
+static struct { int id; int kind; CloudDirSink* dir; CloudFileSink* file; CloudCompleteFn done; void* ctx; bool busy; } g_creq = {};
+static int g_creq_ids = 0;
+static std::mutex g_cloud_mx;
+static bool g_cloud_ready = false;
+static int g_cloud_result = 0;
+static std::vector<uint8_t> g_cloud_data;
+
+// cloud_fs.cpp normalize_cloud_path: without the device prefix, with a leading slash
+static std::string cloud_path(const char* path) {
+    const char* p = path ? path : "/";
+    const char* colon = strchr(p, ':'); const char* slash = strchr(p, '/');
+    if (colon && (!slash || colon < slash)) p = colon + 1;
+    if (!*p) p = "/";
+    return *p == '/' ? std::string(p) : "/" + std::string(p);
+}
+
+static bool cloud_submit(int kind, const char* path, CloudDirSink* dir, CloudFileSink* file, CloudCompleteFn done, void* ctx) {
+    if (!g_cloud || g_creq.busy) return false;
+    { std::lock_guard<std::mutex> l(g_cloud_mx); g_cloud_ready = false; g_cloud_data.clear(); }
+    g_creq = { ++g_creq_ids, kind, dir, file, done, ctx, true };
+    g_cloud(g_creq.id, kind, cloud_path(path).c_str());
+    return true;
+}
+bool cloud_submit_dir(const char* path, CloudDirSink* sink, CloudCompleteFn done, void* ctx) { return cloud_submit(0, path, sink, nullptr, done, ctx); }
+bool cloud_submit_file(const char* path, CloudFileSink* sink, CloudCompleteFn done, void* ctx) { return cloud_submit(1, path, nullptr, sink, done, ctx); }
+
+// The host's answer: result 0 or a CLOUD_ERR_ code. A folder list is text, a
+// line an entry: "D<name>\n" a folder, "F<name>\t<size>\n" a file. A file is
+// its bytes. Any thread.
+extern "C" void mzpico_card_cloud_done(int id, int result, const uint8_t* data, uint32_t len) {
+    std::lock_guard<std::mutex> l(g_cloud_mx);
+    if (!g_creq.busy || id != g_creq.id) return;
+    g_cloud_data.assign(data, data + (data ? len : 0));
+    g_cloud_result = result;
+    g_cloud_ready = true;
+}
+
+// On the emulation thread: deliver a finished request to the firmware.
+static void cloud_pump() {
+    if (!g_creq.busy) return;
+    std::vector<uint8_t> data; int rc;
+    {
+        std::lock_guard<std::mutex> l(g_cloud_mx);
+        if (!g_cloud_ready) return;
+        g_cloud_ready = false; data.swap(g_cloud_data); rc = g_cloud_result;
+    }
+    g_creq.busy = false;
+    if (rc == 0 && g_creq.kind == 0) {
+        const char* p = (const char*) data.data(); const char* end = p + data.size();
+        while (p < end) {
+            const char* nl = (const char*) memchr(p, '\n', end - p); if (!nl) nl = end;
+            if (nl - p >= 2 && (*p == 'D' || *p == 'F')) {
+                const char* name = p + 1; const char* tab = (const char*) memchr(name, '\t', nl - name);
+                const size_t n = (tab ? tab : nl) - name;
+                const uint32_t size = tab ? (uint32_t) strtoul(std::string(tab + 1, nl).c_str(), nullptr, 10) : 0;
+                if (n > 0) g_creq.dir->add(g_creq.dir->ctx, name, n, *p == 'D', size);
+            }
+            p = nl + 1;
+        }
+    } else if (rc == 0) {
+        // as cloud_download: an MZF, its header and the body length the header announces
+        CloudFileSink* s = g_creq.file;
+        if (data.size() < 128) rc = CLOUD_ERR_INVALID;
+        else {
+            const uint32_t total = 128 + (data[18] | (data[19] << 8));
+            if (data.size() < total) rc = CLOUD_ERR_INVALID;
+            else if (total > s->capacity) rc = CLOUD_ERR_TOO_LARGE;
+            else {
+                if (!s->segs) memcpy(s->buffer, data.data(), total);
+                else for (uint32_t off = 0; off < total; off += CLOUD_SEG_SIZE)
+                    memcpy(s->segs[off >> CLOUD_SEG_SHIFT], data.data() + off, total - off < CLOUD_SEG_SIZE ? total - off : CLOUD_SEG_SIZE);
+                s->length = total;
+            }
+        }
+    }
+    if (g_creq.done) g_creq.done(g_creq.ctx, rc, "");
+}
+
+// With a host that fetches, the card has its third volume, as a card on WiFi has.
+extern "C" void mzpico_card_set_cloud_hook(mzpico_cloud_fn fn) {
+    g_cloud = fn;
+    if (!fn) return;
+    for (uint8_t i = 0; i < device_count; i++) if (!strcmp(devices[i].name, "cloud")) return;
+    if (device_count < MAX_DEVICES) strcpy(devices[device_count++].name, "cloud");
+}
+
 extern "C" int mzpico_card_init(const char* sd_dir, const char* flash_dir) {
     if (g_dev) return 0;
     if (!sd_dir || !flash_dir) return 2;
@@ -132,12 +232,15 @@ extern "C" int mzpico_card_init(const char* sd_dir, const char* flash_dir) {
 
 extern "C" uint8_t mzpico_card_read(uint16_t port) {
     uint8_t v = 0xFF;
-    if (g_dev) g_dev->getReadMappings()[port & 1].fn(g_dev, (uint8_t) port, &v, (uint8_t) (port >> 8));
+    if (!g_dev) return v;
+    cloud_pump();
+    g_dev->getReadMappings()[port & 1].fn(g_dev, (uint8_t) port, &v, (uint8_t) (port >> 8));
     return v;
 }
 
 extern "C" void mzpico_card_write(uint16_t port, uint8_t data) {
     if (!g_dev) return;
+    cloud_pump();
     g_dev->getWriteMappings()[port & 1].fn(g_dev, (uint8_t) port, data, (uint8_t) (port >> 8));
     sync_mounts(false);
 }

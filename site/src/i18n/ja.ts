@@ -470,13 +470,13 @@ export const ja: Ui = {
       `<b>Deluxe 基板</b> — 全機能版です。5&nbsp;V を確実に扱うためのレベルシフター、microSD スロット、I2S サウンド部を備え、MZ-800 上段スロットのレールにも収まり、Wi-Fi とクラウドストレージのために Pico&nbsp;W も搭載できます。<a href="${href}" rel="noopener">KiCad の設計データ →</a>`,
     // the live demo: the card's firmware in the browser emulator (components/pages/Card.astro)
     liveH2: "ブラウザーで試す",
-    liveLead: "これは録画ではなく、カードの本物のファームウェアです。起動メニュー、エクスプローラー、設定はカードが実際に実行するプログラムで、エミュレートされた MZ-800 の中でカード自身のコードが応答します。カードはデモ用です。SD カードにはこのアーカイブのプログラムが入っており、WiFi ネットワークは架空のもので、変更した内容は保存されません。",
+    liveLeadHtml: "これは録画ではなく、カードの本物のファームウェアです。起動メニュー、エクスプローラー、設定はカードが実際に実行するプログラムで、エミュレートされた MZ-800 の中でカード自身のコードが応答します。カードはデモ用です。SD カードにはこのアーカイブのプログラムが入っており、WiFi ネットワークは架空のもので、変更した内容は保存されません。ただしクラウドは本物です。エクスプローラーで <kbd>F2</kbd> を押すと <code>cloud:/</code> に移り、WiFi につないだカードと同じようにアーカイブ全体が見えます。",
     liveStart: "電源を入れる",
     liveBack: "メニューに戻る",
     liveFresh: "カードを初期化",
     liveLoading: "読み込み中…",
     liveFailed: "起動できませんでした",
-    liveHintHtml: "画面をクリックしてキーボードを使うか、下のキーを使ってください。メニューでは文字または数字で項目を選びます。<kbd>E</kbd> でエクスプローラー、<kbd>S</kbd> で設定が開きます。エクスプローラー: 矢印キー、<kbd>Enter</kbd>、<kbd>F1</kbd> 情報、<kbd>F3</kbd> マウント、<kbd>F4</kbd> 最近の起動。設定: 矢印キー、<kbd>Enter</kbd>、<kbd>Esc</kbd>。",
+    liveHintHtml: "画面をクリックしてキーボードを使うか、下のキーを使ってください。メニューでは文字または数字で項目を選びます。<kbd>E</kbd> でエクスプローラー、<kbd>S</kbd> で設定が開きます。エクスプローラー: 矢印キー、<kbd>Enter</kbd>、<kbd>F1</kbd> 情報、<kbd>F2</kbd> 次のデバイス（SD、フラッシュ、クラウド）、<kbd>F3</kbd> マウント、<kbd>F4</kbd> 最近の起動。設定: 矢印キー、<kbd>Enter</kbd>、<kbd>Esc</kbd>。",
     liveScreen: "MZPico カードを挿した MZ-800",
     startedH2: 'はじめかた',
     steps: [

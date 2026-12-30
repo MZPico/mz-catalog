@@ -66,7 +66,7 @@ const productLd = {
        the emulator is several megabytes. tools/wasm/mzpico-card, lib/mz/cardfw.ts. -->
   <section id="live" class="card-live" data-emu={emuVersion} data-ui={JSON.stringify(liveUi)}>
     <h2>{t.card.liveH2}</h2>
-    <p>{t.card.liveLead}</p>
+    <p set:html={t.card.liveLeadHtml} />
     <div class="card-live-screen" id="live-screen">
       <!-- the id is the one SDL looks for -->
       <canvas id="canvas" tabindex="0" aria-label={t.card.liveScreen}></canvas>
@@ -151,6 +151,7 @@ const productLd = {
           files: [{ path: '/mz800emu.ini', bytes: new TextEncoder().encode(toIni(machine, { firmware: true })) }, ...card.files],
           dirs: card.dirs,
           env: card.env,
+          hooks: card.hooks,
           onStatus: (text) => status(text),
         });
         $('live-acts').hidden = false;

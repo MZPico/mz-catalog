@@ -21,8 +21,9 @@ constexpr uint32_t CLOUD_SEG_SHIFT = 10;
 constexpr uint32_t CLOUD_SEG_SIZE = 1u << CLOUD_SEG_SHIFT;
 struct CloudFileSink { uint8_t *buffer; uint32_t capacity; uint32_t length; uint8_t *const *segs; };
 typedef void (*CloudCompleteFn)(void *ctx, int result, const char *msg);
-inline bool cloud_submit_dir(const char *, CloudDirSink *, CloudCompleteFn, void *) { return false; }
-inline bool cloud_submit_file(const char *, CloudFileSink *, CloudCompleteFn, void *) { return false; }
+// card_lib.cpp: handed to the host of the card (the page fetches), false without one
+bool cloud_submit_dir(const char *, CloudDirSink *, CloudCompleteFn, void *);
+bool cloud_submit_file(const char *, CloudFileSink *, CloudCompleteFn, void *);
 struct CloudRawSink { uint8_t *buffer; uint32_t capacity; uint32_t length; };
 // v0.8.0 firmware update: the demo card reaches no update server
 inline bool cloud_submit_raw(const char *, CloudRawSink *, CloudCompleteFn, void *) { return false; }

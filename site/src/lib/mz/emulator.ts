@@ -15,6 +15,8 @@ export interface BootOptions {
   audioFrames?: string;
   /** Environment variables of the emulator (the MZPico card's firmware is switched on by two, see cardfw.ts). */
   env?: Record<string, string>;
+  /** Functions the emulator calls back on its Module (the card's cloud requests, see cardfw.ts). */
+  hooks?: Record<string, unknown>;
   onStatus?: (text: string) => void;
 }
 
@@ -38,7 +40,7 @@ const win = () => window as unknown as { Module?: Emu; __mzEmuLoaded?: boolean }
 
 /** Boot, or reboot with a different machine. The wasm loads once per page. */
 export async function boot(opts: BootOptions): Promise<void> {
-  const { canvas, version, args, files, dirs = [], audioFrames = '1024', env = {}, onStatus = () => {} } = opts;
+  const { canvas, version, args, files, dirs = [], audioFrames = '1024', env = {}, hooks = {}, onStatus = () => {} } = opts;
   if (win().__mzEmuLoaded) {
     // The runtime cannot be told to start again from scratch, so a different
     // machine means a fresh page context: the caller reloads the frame.
@@ -46,6 +48,7 @@ export async function boot(opts: BootOptions): Promise<void> {
   }
   onStatus('loading');
   win().Module = {
+    ...hooks,
     canvas,
     arguments: args,
     preRun: [() => {

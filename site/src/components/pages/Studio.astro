@@ -443,6 +443,7 @@ const ui = {
           files: [{ path: '/mz800emu.ini', bytes: new TextEncoder().encode(toIni(machine, { firmware: true })) }, ...media, ...(card?.files ?? [])],
           dirs: card?.dirs,
           env: card?.env,
+          hooks: card?.hooks,
           // No /media/sd here: the emulator creates the card's SD root itself, with
           // its runtime files. An empty one fails its runtime check and the card
           // (and its NET service) stays unplugged.

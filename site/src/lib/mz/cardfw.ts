@@ -5,8 +5,9 @@
 // answered by that code and the card's real menu, explorer and setup programs
 // run against it. This module brings what the card needs into the emulator's
 // file system: its SD card and flash (the demo card of /play/card/, programs
-// from the archive), the menu program the machine starts in, and the
-// visitor's own files in a folder of the SD card.
+// from the archive), the menu program the machine starts in, the visitor's
+// own files in a folder of the SD card, and the answers to the card's cloud
+// requests (cloud:/ in the explorer).
 
 export const CARD_BASE = '/play/card/';
 const ROOT = '/media/card';
@@ -21,7 +22,50 @@ export interface CardBoot {
   files: { path: string; bytes: Uint8Array }[];
   dirs: string[];
   env: Record<string, string>;
+  /** For boot(): what the emulator calls for the card's cloud:/ volume. */
+  hooks: Record<string, unknown>;
 }
+
+// ---- cloud:/ ----
+// A card on WiFi lists and downloads the archive from api.mzpico.com, which
+// answers from /legacy-api.json (workers/api-shim): folder -> files. Here the
+// page answers the card's two requests from the same file, so the explorer
+// shows what a real card shows. The card's code asks through
+// Module.mzpicoCloud(id, kind, path), kind 0 = the list of a folder, 1 = a
+// file; the answer goes into a file of the emulator's file system and is
+// reported with mz_wasm_card_cloud_done (result 0, 3 = failed).
+type Legacy = Record<string, { name: string; size: number; path: string }[]>;
+let legacy: Promise<Legacy> | null = null;
+const CLOUD_FILE = `${ROOT}/cloud.bin`;
+const CLOUD_FAILED = 3;
+
+async function cloudAnswer(kind: number, path: string): Promise<Uint8Array> {
+  legacy ??= fetch('/legacy-api.json').then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<Legacy>; });
+  const map = await legacy.catch((e) => { legacy = null; throw e; });
+  const p = path.replace(/^\/+/, '').replace(/\/+$/, '');
+  if (kind === 0) {
+    // "D<name>" a folder, "F<name>\t<size>" a file, a line each
+    const lines = p === '' ? Object.keys(map).sort().map((f) => `D${f}`) : (map[p] ?? []).map((f) => `F${f.name}\t${f.size}`);
+    return new TextEncoder().encode(lines.map((l) => `${l}\n`).join(''));
+  }
+  const m = /^([a-z0-9-]+)\/([^/]+)$/.exec(p);
+  const entry = m ? map[m[1]]?.find((f) => f.name === m[2]) : null;
+  if (!entry) throw new Error('not found');
+  const r = await fetch(entry.path);
+  if (!r.ok) throw new Error(String(r.status));
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+type CloudModule = { FS: { writeFile(path: string, data: Uint8Array): void }; ccall(name: string, ret: null, types: string[], args: unknown[]): void };
+const cloudHooks = (): Record<string, unknown> => ({
+  mzpicoCloud(id: number, kind: number, path: string) {
+    const M = (window as unknown as { Module: CloudModule }).Module;
+    const done = (result: number, file = '') => M.ccall('mz_wasm_card_cloud_done', null, ['number', 'number', 'string'], [id, result, file]);
+    cloudAnswer(kind, path)
+      .then((bytes) => { M.FS.writeFile(CLOUD_FILE, bytes); done(0, CLOUD_FILE); })
+      .catch(() => done(CLOUD_FAILED));
+  },
+});
 
 /** What the card can start from a file of the visitor's. */
 const usable = (name: string) => /\.(mzf|m12|dsk|mzq)$/i.test(name);
@@ -53,5 +97,5 @@ export async function loadCard(own: { name: string; bytes: Uint8Array }[] = []):
       files.push({ path: `${CARD_SD}/${OWN}/${name}`, bytes: f.bytes });
     }
   }
-  return { files, dirs, env: { MZPICO_CARD_SD: CARD_SD, MZPICO_CARD_FLASH: CARD_FLASH } };
+  return { files, dirs, env: { MZPICO_CARD_SD: CARD_SD, MZPICO_CARD_FLASH: CARD_FLASH }, hooks: cloudHooks() };
 }

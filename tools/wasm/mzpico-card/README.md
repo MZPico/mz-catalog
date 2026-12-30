@@ -76,7 +76,12 @@ and the same code as an external process.
   disk is not supported, and a Quick Disk image has not been tried.
 - The card's RAM disks, SRAM disk and sound devices are not there (the
   emulator's own RAM disk and sound are).
-- WiFi, cloud and the firmware update are canned or absent.
+- WiFi is canned (a network called HomeNet, a made-up scan list) and there is
+  no firmware update server. The cloud is real in the browser: the card's
+  two requests (a folder list, a file) go to the page through
+  `Module.mzpicoCloud`, and `cardfw.ts` answers them from `/legacy-api.json`,
+  the file api.mzpico.com answers real cards from. Natively nobody answers
+  and `cloud:/` is not there.
 - Nothing the visitor changes is kept: the card's files live in memory.
 
 Licences: the firmware and the manager are Apache-2.0, the emulator GPL.
