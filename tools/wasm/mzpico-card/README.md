@@ -29,6 +29,11 @@ disk image is put into the emulator's own drive and booted by the ROM.
   defines `PAGE_SIZE` and `NAME_MAX` as macros, the firmware has constants of
   those names). The firmware's mbedtls is needed (`MBEDTLS=<pico-sdk>/lib/mbedtls`
   when the firmware tree has no submodules checked out).
+- `net_relay_host.cpp` - the card's NET link (multiplayer over the relay). It
+  includes the firmware's `net_relay.cpp` for core 1's half (the queues, the
+  records, the open and close between the cores) and plays core 0 itself:
+  the socket belongs to the host. In the browser `cardfw.ts` (`attachCardNet`)
+  opens the WebSocket to the site's relay and passes the lines both ways.
 - `make_demo.py [custom]` - the demo card of the documentation screenshots
   (made-up files): `demo/sd` and `demo/flash`.
 - `make_live_demo.py <catalog root> <out dir>` - the card of the live page:
@@ -67,7 +72,11 @@ and the same code as an external process.
   left unplugged (`toIni(machine, { firmware: true })`).
 - The Card page: a live demo, started on request.
 - The play pages are unchanged: their MZPico card is still the emulator's own
-  imitation (`mzpico_mode`), which is what BomberNet's network play uses.
+  imitation (`mzpico_mode`), with its own bridge to the relay (`mznet.ts`).
+- Network play works with the firmware too (BomberNet is on the demo card):
+  the relay is the site's, at the same origin. A browser cannot send the
+  card's User-Agent, so the relay does not see `netq/1` and paces its input
+  lines as for an old card.
 
 ## Known gaps
 

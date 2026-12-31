@@ -6,8 +6,9 @@
 // run against it. This module brings what the card needs into the emulator's
 // file system: its SD card and flash (the demo card of /play/card/, programs
 // from the archive), the menu program the machine starts in, the visitor's
-// own files in a folder of the SD card, and the answers to the card's cloud
-// requests (cloud:/ in the explorer).
+// own files in a folder of the SD card, the answers to the card's cloud
+// requests (cloud:/ in the explorer) and the socket of its NET link
+// (multiplayer over the relay).
 
 import { reset, runMzf } from './emulator';
 
@@ -125,4 +126,49 @@ export async function cardReset(): Promise<void> {
     }
   }
   await runMzf(CARD_MENU);
+}
+
+// ---- NET: multiplayer over the relay ----
+// The card's NET commands keep a WebSocket to the relay per room. In the
+// emulator the card's code has the firmware's queues and this page has the
+// socket: every few milliseconds it asks what the card wants done -
+// "O<id>\t<path>" open a socket at that path of the relay ("/net?game=..."),
+// "S<id>\t<line>" send a line on it, "C<id>" close it - and tells the card
+// what the socket did (0 open, 1 a line arrived, 2 closed or failed). The
+// relay is the site's own, at the same origin.
+type NetModule = { ccall?: (name: string, ret: string | null, types: string[], args: unknown[]) => unknown };
+
+/** Give the card's NET link its socket; call once the emulator is running. Returns a stop function. */
+export function attachCardNet(): () => void {
+  const M = (window as unknown as { Module?: NetModule }).Module;
+  if (!M?.ccall) return () => {};
+  const base = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`;
+  const sockets = new Map<number, { ws: WebSocket; waiting: string[] }>();
+  const event = (id: number, what: number, text = '') => M.ccall!('mz_wasm_card_net_event', null, ['number', 'number', 'string'], [id, what, text]);
+  const close = (id: number) => { const s = sockets.get(id); if (s) { sockets.delete(id); s.ws.close(); } };
+  const timer = window.setInterval(() => {
+    // a few lines a frame at most; 4 ms keeps a step's input within a fraction of a frame
+    for (let i = 0; i < 32; i++) {
+      let todo: string;
+      try { todo = M.ccall!('mz_wasm_card_net_pop', 'string', [], []) as string; } catch { return; }   // the runtime is not up yet
+      if (!todo) break;
+      const tab = todo.indexOf('\t');
+      const id = Number(todo.slice(1, tab < 0 ? undefined : tab));
+      const text = tab < 0 ? '' : todo.slice(tab + 1);
+      if (todo[0] === 'O') {
+        const ws = new WebSocket(base + text);
+        const s = { ws, waiting: [] as string[] };
+        sockets.set(id, s);
+        ws.onopen = () => { event(id, 0); for (const l of s.waiting) ws.send(l); s.waiting = []; };
+        ws.onmessage = (ev) => event(id, 1, String(ev.data));
+        ws.onclose = () => { if (sockets.get(id) === s) { sockets.delete(id); event(id, 2); } };
+        ws.onerror = () => ws.close();
+      } else if (todo[0] === 'S') {
+        const s = sockets.get(id);
+        if (s?.ws.readyState === WebSocket.OPEN) s.ws.send(text);
+        else s?.waiting.push(text);
+      } else if (todo[0] === 'C') close(id);
+    }
+  }, 4);
+  return () => { clearInterval(timer); for (const id of [...sockets.keys()]) close(id); };
 }

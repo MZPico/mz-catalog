@@ -1,7 +1,7 @@
 From 8272f865592e8a9f51feb46d3d66d3f796d800e0 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Thu, 10 Sep 2026 17:01:19 +0200
-Subject: [PATCH 19/36] Emscripten: save/load the machine for the embedding
+Subject: [PATCH 19/37] Emscripten: save/load the machine for the embedding
  page (mz_wasm_snapshot_*)
 
 The page asks with mz_wasm_snapshot_request(1=save, 2=load) and polls

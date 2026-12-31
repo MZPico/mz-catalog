@@ -1,7 +1,7 @@
 From f648c90a986c63e2b4d6bbed1715a569f90bf546 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 18:12:52 +0200
-Subject: [PATCH 16/36] Emscripten: attribute-less screen blit by default, drop
+Subject: [PATCH 16/37] Emscripten: attribute-less screen blit by default, drop
  bisection switches
 
 The blit fixed the half-corrupted screen on a Samsung Xclipse 940

@@ -1,7 +1,7 @@
 From 4b0364adadb0d872792bfe1702ac3983c66eb876 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Wed, 30 Dec 2026 22:58:13 +0100
-Subject: [PATCH 36/36] MZPico card bridge: the card's cloud:/ in the browser,
+Subject: [PATCH 36/37] MZPico card bridge: the card's cloud:/ in the browser,
  fetched by the page
 
 The card library hands the firmware's two cloud requests (a folder

@@ -1,7 +1,7 @@
 From 9dbe9c4a3b1b3b1f6d99ecf8a69b84012be7efd8 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Sat, 31 Oct 2026 18:03:11 +0100
-Subject: [PATCH 27/36] Emscripten: the page can put a blank tape in and record
+Subject: [PATCH 27/37] Emscripten: the page can put a blank tape in and record
  onto it
 
 CMT_REC hands cmt_record_to_file() a path in the machine's file system, so

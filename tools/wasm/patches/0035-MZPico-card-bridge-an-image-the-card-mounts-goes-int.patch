@@ -1,7 +1,7 @@
 From 775991f39cb96a2a85a252f3ea560a71cabb4f85 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Wed, 30 Dec 2026 22:06:41 +0100
-Subject: [PATCH 35/36] MZPico card bridge: an image the card mounts goes into
+Subject: [PATCH 35/37] MZPico card bridge: an image the card mounts goes into
  the emulator's drive
 
 The card library's floppy drives and Quick Disk only remember what is

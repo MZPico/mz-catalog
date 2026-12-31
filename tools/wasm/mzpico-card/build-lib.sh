@@ -29,7 +29,7 @@ cp "$MGR"/*.c "$MGR"/*.h "$MGR"/CMakeLists.txt "$MGR"/check_tail.cmake "$W/manag
 if [ -n "${MGR_BUILT:-}" ]; then mkdir -p "$W/manager/build" && cp "$MGR_BUILT"/*.mzf "$W/manager/build/"; else
 ( cd "$W/manager" && mkdir -p build && cd build && cmake .. > cfg.log && make -j4 > make.log 2>&1 ) || { tail -30 "$W/manager/build/make.log"; exit 1; }
 fi
-cp "$T/card_lib.cpp" "$W/card2/" && cp -r "$T/base/card-src/stubs" "$W/card2/stubs"
+cp "$T/card_lib.cpp" "$T/net_relay_host.cpp" "$W/card2/" && cp -r "$T/base/card-src/stubs" "$W/card2/stubs"
 [ -d "$T/stubs-extra" ] && cp -r "$T/stubs-extra/." "$W/card2/stubs/"
 python3 - "$W" <<'PY'
 import sys
@@ -66,7 +66,7 @@ if [ -f $R/default_ini.h ]; then { echo '#include "default_ini.h"'; sed -n '/^co
 for f in ini_edit mz_devices/unicard_draft; do [ -f $R/$f.cpp ] && $C -DUSE_PICO_W -c $R/$f.cpp -o obj/$(basename $f).o; done
 sed -i 's/^FRESULT f_write([^{]*{/& if (getenv("DEMO_FULL") \&\& access(getenv("DEMO_FULL"), 0) == 0) { *bw = 0; return FR_OK; }/; 1i #include <unistd.h>\n#include <cstdlib>' stubs/ff_posix.cpp
 for f in ini_move wifi_secret mz_devices/unicard_wifi; do $C -c $R/$f.cpp -o obj/$(basename $f).o; done
-for f in card_lib.cpp stubs/ff_posix.cpp stubs/posix_dir.cpp stubs/cow_stub.cpp $R/mz_devices/unicard_net.cpp $R/net_relay.cpp; do
+for f in card_lib.cpp stubs/ff_posix.cpp stubs/posix_dir.cpp stubs/cow_stub.cpp $R/mz_devices/unicard_net.cpp net_relay_host.cpp; do   # net_relay_host.cpp includes the firmware's net_relay.cpp
     $C -c "$f" -o "obj/$(basename "$f").o"
 done
 $CC $EXTRA -O1 -w -I $R/byte_source -c $R/byte_source/sharpmz_ascii.c -o obj/sharpmz.o

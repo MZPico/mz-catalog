@@ -1,7 +1,7 @@
 From eda81f8b5bee87bc6998b3d03b5b5b1fb69838af Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Mon, 14 Sep 2026 16:22:01 +0200
-Subject: [PATCH 22/36] NET: a frame is complete when the slots named in the
+Subject: [PATCH 22/37] NET: a frame is complete when the slots named in the
  start message (mask) have sent input, not every slot of the room (rooms with
  several players per device have fewer devices than slots)
 

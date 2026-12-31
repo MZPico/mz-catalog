@@ -52,7 +52,7 @@ The shipped `mz800emu.{js,wasm,data}` are built from upstream
 (2026-12-30, five commits after v2.0.9) plus the patches in `patches/`, in order (`git am patches/*.patch`
 on a checkout of that commit reproduces the `mzpico-card` branch, which is also
 published at https://github.com/MZPico/mz800emu/tree/mzpico-card; its first 32
-patches are the `wasm` branch). The last four are the MZPico card bridge: the
+patches are the `wasm` branch). The rest are the MZPico card bridge: the
 card's own firmware answers ports 0x50/0x51 when the build links its code
 (`-DMZ_MZPICO_CARD_LIB`, see `mzpico-card/README.md`), which the shipped build
 does. They contain the

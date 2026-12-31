@@ -1,7 +1,7 @@
 From 3043baf104540c34feecde08e6862d2a515664ff Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Wed, 30 Dec 2026 21:33:36 +0100
-Subject: [PATCH 34/36] MZPico card bridge: the firmware's card code in process
+Subject: [PATCH 34/37] MZPico card bridge: the firmware's card code in process
  (MZ_MZPICO_CARD_LIB)
 
 Built with -DMZ_MZPICO_CARD_LIB=<libmzpicocard.a> (the MZPico firmware's

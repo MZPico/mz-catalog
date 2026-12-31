@@ -1,7 +1,7 @@
 From 2fdf16079b7292ee299ce1505713f40a9173144b Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Wed, 30 Dec 2026 21:03:15 +0100
-Subject: [PATCH 33/36] MZPico card bridge: ports 0x50/0x51 served by an
+Subject: [PATCH 33/37] MZPico card bridge: ports 0x50/0x51 served by an
  external process (MZPICO_CARD)
 
 With MZPICO_CARD set to a command line, unicard_read_byte/write_byte

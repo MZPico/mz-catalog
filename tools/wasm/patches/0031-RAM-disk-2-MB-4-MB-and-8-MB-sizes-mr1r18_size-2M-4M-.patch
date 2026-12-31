@@ -1,7 +1,7 @@
 From 741e9b648c7b563ab09bbc22486b90e29108af2a Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Fri, 13 Nov 2026 12:32:14 +0100
-Subject: [PATCH 31/36] RAM disk: 2 MB, 4 MB and 8 MB sizes (mr1r18_size 2M,
+Subject: [PATCH 31/37] RAM disk: 2 MB, 4 MB and 8 MB sizes (mr1r18_size 2M,
  4M, 8M)
 
 The STD RAM disk's size is a page mask (en_RAMDISK_BANKMASK): 0x1f, 0x3f and

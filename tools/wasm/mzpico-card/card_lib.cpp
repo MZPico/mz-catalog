@@ -47,6 +47,7 @@ static void load_config(const std::string& ini) {
 
 
 static UnicardDevice* g_dev = nullptr;
+void mzpico_net_pump();   // net_relay_host.cpp: the NET link's socket is the host's
 
 // The card's floppy drives and Quick Disk are stand-ins here (stubs/device.hpp):
 // they only remember what is mounted. The emulator has real ones, so every
@@ -236,14 +237,14 @@ extern "C" int mzpico_card_init(const char* sd_dir, const char* flash_dir) {
 extern "C" uint8_t mzpico_card_read(uint16_t port) {
     uint8_t v = 0xFF;
     if (!g_dev) return v;
-    cloud_pump();
+    cloud_pump(); mzpico_net_pump();
     g_dev->getReadMappings()[port & 1].fn(g_dev, (uint8_t) port, &v, (uint8_t) (port >> 8));
     return v;
 }
 
 extern "C" void mzpico_card_write(uint16_t port, uint8_t data) {
     if (!g_dev) return;
-    cloud_pump();
+    cloud_pump(); mzpico_net_pump();
     g_dev->getWriteMappings()[port & 1].fn(g_dev, (uint8_t) port, data, (uint8_t) (port >> 8));
     sync_mounts(false);
 }

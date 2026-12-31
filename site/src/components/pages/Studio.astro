@@ -93,7 +93,7 @@ const ui = {
     import { boot, running, frames, wake, reset as resetMachine, mountFloppy, ejectFloppy, mountQd, protectQd, runMzf,
       cmtInsert, cmtPlay, cmtStop, cmtRecord, cmtHack, cmtState, cmtPlaytime, setMuted, writeFile, readBack } from '../../lib/mz/emulator';
     import { defaults, toIni, mediaOf, argsOf, mediaPath, firmwareCard, type Machine } from '../../lib/mz/machine';
-    import { loadCard, cardReset, CARD_MENU } from '../../lib/mz/cardfw';
+    import { loadCard, cardReset, attachCardNet, CARD_MENU } from '../../lib/mz/cardfw';
 
     const drop = document.getElementById('drop')!;
     const ui = JSON.parse(drop.dataset.ui!) as Record<string, any>;
@@ -450,6 +450,7 @@ const ui = {
           onStatus: status,
         });
         track('tool-emulator');
+        if (card) attachCardNet();   // the card's multiplayer link: the socket is the page's
         // Requests are served by the emulation thread, so nothing can be asked
         // of it until it is actually running frames.
         await paced();

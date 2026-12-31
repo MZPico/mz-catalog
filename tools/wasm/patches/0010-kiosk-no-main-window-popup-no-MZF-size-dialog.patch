@@ -1,7 +1,7 @@
 From cd722247eb1fca73d90ed4f1125bfcb047b8b6a0 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 13:52:03 +0200
-Subject: [PATCH 10/36] kiosk: no main-window popup, no MZF size dialog
+Subject: [PATCH 10/37] kiosk: no main-window popup, no MZF size dialog
 
 Rebased onto upstream main (after v2.0.9): the speaker gate change this commit also
 carried is dropped; upstream's --run-mzf bootstrap leaves E008 as the

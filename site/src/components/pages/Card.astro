@@ -107,7 +107,7 @@ const productLd = {
   <script>
     import { boot, wake, frames } from '../../lib/mz/emulator';
     import { defaults, toIni, argsOf } from '../../lib/mz/machine';
-    import { loadCard, cardReset, CARD_MENU } from '../../lib/mz/cardfw';
+    import { loadCard, cardReset, attachCardNet, CARD_MENU } from '../../lib/mz/cardfw';
     import { keyboard } from '../../lib/mz/keyboard';
 
     const root = document.getElementById('live')!;
@@ -136,6 +136,7 @@ const productLd = {
           hooks: card.hooks,
           onStatus: (text) => status(text),
         });
+        attachCardNet();   // the card's multiplayer link: the socket is the page's
         $('live-acts').hidden = false;
         $('live-keys').hidden = false;
         // Browsers keep the sound clock suspended until the visitor touches the page.

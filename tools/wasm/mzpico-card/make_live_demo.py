@@ -15,8 +15,8 @@ D = os.path.join(out, 'demo'); shutil.rmtree(D, ignore_errors=True)
 sd, fl = os.path.join(D, 'sd'), os.path.join(D, 'flash')
 for d in (os.path.join(sd, 'games'), os.path.join(sd, 'disks'), fl): os.makedirs(d)
 
-# also on the card although not listed on the site / never on the card (needs the network)
-ALSO, NEVER = {'bloxorz'}, {'bombernet'}
+# also on the card although not listed on the site / never on the card
+ALSO, NEVER = {'bloxorz'}, set()
 have = {}
 for slug in sorted(os.listdir(os.path.join(root, 'titles'))):
     meta = os.path.join(root, 'titles', slug, 'meta.yaml')

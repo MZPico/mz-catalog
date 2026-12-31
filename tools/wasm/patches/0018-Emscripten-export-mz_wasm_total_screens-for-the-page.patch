@@ -1,7 +1,7 @@
 From 030151f24bed642463caaa2b6ef1e7e704d1eca6 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Wed, 2 Sep 2026 00:36:59 +0200
-Subject: [PATCH 18/36] Emscripten: export mz_wasm_total_screens for the page's
+Subject: [PATCH 18/37] Emscripten: export mz_wasm_total_screens for the page's
  pace indicator
 
 ---

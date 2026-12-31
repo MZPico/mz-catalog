@@ -1,7 +1,7 @@
 From 30c0a531cac78b955110f46eb9460e37cde83418 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 09:13:57 +0200
-Subject: [PATCH 01/36] Emscripten: guard curl/GL deps and version-check
+Subject: [PATCH 01/37] Emscripten: guard curl/GL deps and version-check
  network backend
 
 ---

@@ -1,7 +1,7 @@
 From 9f5be83292eb049be1a1d3946b2c4626319ea593 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Martin=20Maty=C3=A1=C5=A1?= <martin.matyas@tietoevry.com>
 Date: Tue, 3 Nov 2026 16:07:28 +0100
-Subject: [PATCH 29/36] RAM disk: wait states on its ports (mr1r18_wait) (#2)
+Subject: [PATCH 29/37] RAM disk: wait states on its ports (mr1r18_wait) (#2)
 
 * RAM disk: configurable wait states on its ports (mr1r18_wait)
 
