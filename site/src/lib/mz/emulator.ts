@@ -40,7 +40,10 @@ const win = () => window as unknown as { Module?: Emu; __mzEmuLoaded?: boolean }
 
 /** Boot, or reboot with a different machine. The wasm loads once per page. */
 export async function boot(opts: BootOptions): Promise<void> {
-  const { canvas, version, args, files, dirs = [], audioFrames = '1024', env = {}, hooks = {}, onStatus = () => {} } = opts;
+  const { canvas, version, args, files, dirs = [], audioFrames = '1024', env = {}, hooks = {}, onStatus: say = () => {} } = opts;
+  // a message that the machine cannot run stays: the runtime clears its status line when main() returns
+  let fatal = '';
+  const onStatus = (text: string) => say(fatal || text);
   if (win().__mzEmuLoaded) {
     // The runtime cannot be told to start again from scratch, so a different
     // machine means a fresh page context: the caller reloads the frame.
@@ -63,7 +66,12 @@ export async function boot(opts: BootOptions): Promise<void> {
     }],
     locateFile: (p: string) => `/play/emu/${p}?v=${version}`,
     print: () => {},
-    printErr: (m: string) => { if (/error|fail/i.test(m)) console.warn('[mz800emu]', m); },
+    printErr: (m: string) => {
+      if (/error|fail/i.test(m)) console.warn('[mz800emu]', m);
+      // Without a WebGL 2 context the emulator gives up and the screen stays
+      // black: say so instead of leaving the visitor with nothing.
+      if (/Could not create webgl context/i.test(m)) { fatal = 'no picture: this browser gave no WebGL 2 context'; onStatus(fatal); }
+    },
     setStatus: (m: string) => onStatus(m),
     onRuntimeInitialized: () => { onStatus(''); canvas.focus(); },
     onAbort: (what: unknown) => onStatus(`stopped: ${what}`),

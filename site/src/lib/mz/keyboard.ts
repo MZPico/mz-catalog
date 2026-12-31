@@ -59,6 +59,9 @@ function keyCode(code: string): number {
 const keyName = (code: string): string =>
   /^Key[A-Z]$/.test(code) ? code[3].toLowerCase() : /^Digit\d$/.test(code) ? code[5] : code.replace(/^(Shift|Control)(Left|Right)$/, '$1');
 
+/** The shortest time an on-screen key stays down, ms. */
+const MIN_HOLD = 60;
+
 /**
  * Draw the keyboard into `host`; its keys go to `canvas` as key events.
  * SHIFT and CTRL latch — press once to hold, again to let go — because a
@@ -91,8 +94,21 @@ export function keyboard(host: HTMLElement, canvas: HTMLElement): void {
         el.classList.toggle('held', on);
       });
     } else {
-      const down = (e: Event) => { e.preventDefault(); el.classList.add('down'); send('keydown', key.code); };
-      const up = () => { if (!el.classList.contains('down')) return; el.classList.remove('down'); send('keyup', key.code); };
+      // A key stays down for at least MIN_HOLD ms: a press and a release in
+      // the same instant (a script, an assistive tool) would be over before
+      // the machine looks at its keyboard.
+      let since = 0, later = 0;
+      const release = () => { later = 0; el.classList.remove('down'); send('keyup', key.code); };
+      const down = (e: Event) => {
+        e.preventDefault();
+        if (later) { clearTimeout(later); release(); }
+        since = performance.now(); el.classList.add('down'); send('keydown', key.code);
+      };
+      const up = () => {
+        if (!el.classList.contains('down') || later) return;
+        const wait = MIN_HOLD - (performance.now() - since);
+        if (wait > 0) later = window.setTimeout(release, wait); else release();
+      };
       el.addEventListener('pointerdown', down);
       for (const type of ['pointerup', 'pointerleave', 'pointercancel']) el.addEventListener(type, up);
     }
