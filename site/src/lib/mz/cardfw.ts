@@ -79,12 +79,25 @@ const cardName = (name: string) => name.replace(/[^A-Za-z0-9._-]/g, '_').slice(-
 export async function loadCard(own: { name: string; bytes: Uint8Array }[] = []): Promise<CardBoot> {
   // The list is always asked for anew; its stamp goes on every file of the
   // card, so a changed card is never read from the browser's cache.
-  const man = await (await fetch(`${CARD_BASE}demo.json`, { cache: 'no-store' })).json() as { stamp: string; dirs: string[]; files: string[] };
-  const get = async (p: string) => {
-    const r = await fetch(`${CARD_BASE}${p}?v=${man.stamp}`);
-    if (!r.ok) throw new Error(`${p}: ${r.status}`);
-    return new Uint8Array(await r.arrayBuffer());
+  // Only a good answer becomes a file of the card. Right after a deploy a
+  // new file can be "not found" for some seconds; that page put on the card
+  // as menu.mzf is what the emulator once reported as "can't load MZF body"
+  // (issue #8). So: the status is checked, and a failed file is asked for
+  // twice more before the card gives up.
+  const good = async (url: string, init?: RequestInit) => {
+    let last = '';
+    for (let n = 0; n < 3; n++) {
+      if (n) await new Promise((r) => setTimeout(r, 1500 * n));
+      try {
+        const r = await fetch(n ? `${url}${url.includes('?') ? '&' : '?'}again=${n}` : url, init);
+        if (r.ok) return r;
+        last = String(r.status);
+      } catch (e) { last = (e as Error)?.message ?? String(e); }
+    }
+    throw new Error(`${url.slice(CARD_BASE.length).split('?')[0]}: ${last}`);
   };
+  const man = await (await good(`${CARD_BASE}demo.json`, { cache: 'no-store' })).json() as { stamp: string; dirs: string[]; files: string[] };
+  const get = async (p: string) => new Uint8Array(await (await good(`${CARD_BASE}${p}?v=${man.stamp}`)).arrayBuffer());
   const [menu, ...blobs] = await Promise.all([get('menu.mzf'), ...man.files.map(get)]);
   const files = man.files.map((p, i) => ({ path: `${ROOT}/${p}`, bytes: blobs[i] }));
   files.push({ path: CARD_MENU, bytes: menu });
