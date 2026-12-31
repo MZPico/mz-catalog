@@ -519,6 +519,7 @@ const ui = {
       const image = new Uint8Array(await resp.arrayBuffer());
       window.__mzTape = { file, bytes: image }; // for the saved-position module below
       status.textContent = ui.loadingEmulator;
+      let noPicture = '';   // set when the emulator could not get a WebGL 2 context: the message stays
       window.Module = {
         canvas,
         // A tape image is injected straight into memory (--run-mzf); a floppy image is
@@ -550,10 +551,14 @@ const ui = {
         print: () => {},
         printErr: (m) => {
           if (/20ms_sync/.test(m)) audioStarved++;
-          else if (/error|fail/i.test(m)) console.warn('[mz800emu]', m);
+          else if (/error|fail/i.test(m)) {
+            console.warn('[mz800emu]', m);
+            // no WebGL 2 context: the emulator gives up and the screen stays black
+            if (/Could not create webgl context/i.test(m)) { noPicture = 'no picture: this browser gave no WebGL 2 context'; status.textContent = noPicture; }
+          }
           else if (debug) console.log('[mz800emu]', m);
         },
-        setStatus: (m) => { status.textContent = m || (warping ? ui.warping : ''); }, // Emscripten clears it ('') after the start
+        setStatus: (m) => { status.textContent = noPicture || m || (warping ? ui.warping : ''); }, // Emscripten clears it ('') after the start
         onRuntimeInitialized: () => {
           status.textContent = ''; canvas.focus(); runtimeReady = true; countPlay();
           startWarp();
