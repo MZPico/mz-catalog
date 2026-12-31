@@ -110,6 +110,15 @@ export class GameModule {
     return [DN_SETUP, r.mode & 0xFF, r.total, ...r.table, r.delay];
   }
 
+  /** MENU for m: the rows its UP and DOWN move the highlight to, and every row of those entries (the host's in
+   * the lobby, Lasting.hostKeys: MODE, the other machines, LISTED, a row each); nobody else's keys move one */
+  menu(room, m) {
+    const r = room.room;
+    if (m !== room.host() || r.state !== LOBBY) return [0, 0];
+    const mask = room.list.slice(0, SLOTS).reduce((a, x, i) => (x === m ? a : a | (2 << i)), 1) | (r.permanent ? 0 : 0x40);
+    return [mask, mask];
+  }
+
   rows(room, m, now) {
     const r = room.room, host = room.host(), R = Array.from({ length: ROWS }, () => ['', false]);
     R[0] = [leftRight(`ROOM ${r.alias || r.code}`, this.modeName(r.mode)), false];

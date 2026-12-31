@@ -44,7 +44,7 @@ export const RELAY_ADDR = 127;              // the relay itself, as a msg's "to"
 export const IDLE_LINE = '{"op":"msg","to":127,"data":"80"}';   // the heartbeat, byte for byte
 export const PONG_LINE = '{"op":"pong"}';
 const WINDOW = 4;                           // relay messages unacknowledged per member (the card's MSG_QUEUE)
-const LOBBY_VERSION = 1;
+const LOBBY_VERSION = 2;                    // 2 has MENU (BomberNet docs/net-protocol.md)
 const DELAY_MAX = 8;                        // the match delay at most (SETUP)
 const AHEAD_MAX = 16;                       // an input at most this far past the member's highest frame
 const HISTORY = 256;
@@ -149,7 +149,7 @@ const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82, UP_END = 0x83, UP_FORFEIT
 export const UP_BYE = 0x85;                 // the diagnostics (BomberNet docs/net-protocol.md, "Diagnostics")
 const MATCH_WAIT_MS = 3000;                 // a match's record waits this long for the BYEs that follow its end
 const GAPS_KEPT = 16;                       // a member's last input intervals kept (a stall's report)
-const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, FLAG_BREAK = 0x01;
+const DN_NOP = 0x00, DN_LINE = 0x01, DN_FLAGS = 0x04, DN_MENU = 0x05, FLAG_BREAK = 0x01;
 const K_UP = 0x01, K_DOWN = 0x02, K_RIGHT = 0x04, K_LEFT = 0x08, K_SPACE = 0x10, K_BREAK = 0x80;
 const E_PARAM = 10;
 
@@ -186,6 +186,8 @@ export function fromHex(s) {
   return Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));
 }
 const int = (v, d) => { const n = Math.trunc(Number(v ?? d)); return Number.isFinite(n) ? n : d; };
+/** MENU as sent (a member's or a viewer's d.menu) is what it should be (none computed yet: nothing to send) */
+export const sameMenu = (menu, want) => !want || (menu ?? [0, 0, 0]).every((x, i) => x === want[i]);
 const send = (ws, data) => { try { ws.send(typeof data === 'string' || data instanceof Uint8Array ? data : JSON.stringify(data)); } catch { /* closing */ } };
 
 /** A fresh member's attachment (kind 'L'); `a` is the socket's handshake attachment. */
@@ -196,6 +198,11 @@ export function memberData(a, slot, order, now) {
     hello: false, version: 0, local: 1, scores: [0], name: '',
     sent: 0, acked: 0, sentAt: {}, samples: [], nops: 4, outbox: [], rows: Array(ROWS).fill(null),
     keys: 0, lastSeen: now, lastKey: now,
+    // MENU as sent (lobby version 2): the rows UP and DOWN move the highlight to (a bit each: an entry's first),
+    // every row of the entries, and a KEYS number. kseq: the last KEYS' number (its fourth byte), kack: that of
+    // the last with a key pressed; MENU tells the machine its press is in the lines it has (it showed the
+    // highlight where it expected it meanwhile)
+    menu: [0, 0, 0], kseq: 0, kack: 0,
     inMatch: false, away: false, eligible: false, sittingOut: false, flagsNumber: null, setupSent: false,
     cursor: CUR_MODE, armed: false,             // the host's lobby, a menu: its cursor, a removal armed (hostKeys),
     // a change of the host's menu that a LEFT or RIGHT must not act on before the host saw it (an arm, or the
@@ -716,8 +723,10 @@ export class Lasting {
         }
         d.name = helloName(b);
       }
-    } else if (k === UP_KEYS && b.length >= 3) this.onKeys(m, b[1], b[2], now);
-    else if (k === UP_END) this.onEnd(m, b, now);
+    } else if (k === UP_KEYS && b.length >= 3) {
+      d.kseq = b.length > 3 ? b[3] : 0;
+      this.onKeys(m, b[1], b[2], now);
+    } else if (k === UP_END) this.onEnd(m, b, now);
     else if (k === UP_BYE) this.diag(m.d, 'bye', byeOf(b), now);
     else if (k === UP_FORFEIT) {
       this.diag(m.d, 'bye', byeOf(b), now);   // (0.4.0's has the BYE's layout, why 7; an older one: 1 byte)
@@ -748,6 +757,7 @@ export class Lasting {
     const prev = d.keys;
     d.keys = keys;
     let edge = keys & ~prev;
+    if (edge) d.kack = d.kseq;
     if (keys & K_BREAK) edge &= ~K_SPACE;    // on the Spectrum BREAK is CAPS SHIFT + SPACE
     if (keys) {
       d.lastKey = now;
@@ -873,6 +883,9 @@ export class Lasting {
           d.rows[i] = want[i];
           const [text, hl] = want[i];
           hex = toHex([DN_LINE, i | (hl ? 0x80 : 0)]) + toHex(new TextEncoder().encode(text));
+        } else if (d.version >= 2 && !sameMenu(d.menu, m.wantMenu)) {   // after the lines: the machine, which moved
+          d.menu = [...m.wantMenu];                                     // the highlight itself at its press, now
+          hex = toHex([DN_MENU, ...d.menu]);                            // has the relay's
         } else if (d.nops && d.sent === d.acked) {
           d.nops--;
           hex = toHex([DN_NOP]);
@@ -889,7 +902,8 @@ export class Lasting {
     }
     const want = m.want;
     if (d.drawing === 2 && want && !d.outbox.length && !d.inMatch
-        && want.every((w, i) => d.rows[i] && d.rows[i][0] === w[0] && d.rows[i][1] === w[1])) {
+        && want.every((w, i) => d.rows[i] && d.rows[i][0] === w[0] && d.rows[i][1] === w[1])
+        && (d.version < 2 || sameMenu(d.menu, m.wantMenu))) {
       d.drawing = 0;
       d.drawnNumber = d.sent - 1;              // (the change's last line, or its FLAGS, is in)
     }
@@ -1386,6 +1400,7 @@ export class Lasting {
       m.d.lastSeen = now;                        // back in the lobby: its silence counts from here
       send(m.ws, this.roomMsg(m));
       m.d.rows = Array(ROWS).fill(null);
+      m.d.menu = [0, 0, 0];                     // (the machine forgets MENU at a match's start)
       m.d.keys = 0xFF;                           // a key held from the match is not a press
       m.d.nops = 4;                              // back in the lobby: the round trip sampled afresh
       m.d.sentAt = {};
@@ -1466,6 +1481,7 @@ export class Lasting {
         m.d.lastSeen = now;                      // back in the lobby: its silence counts from here
         send(m.ws, this.roomMsg(m));
         m.d.rows = Array(ROWS).fill(null);
+        m.d.menu = [0, 0, 0];                     // (the machine forgets MENU at a match's start)
         m.d.keys = 0xFF;                         // a key held from the match is not a press
         m.d.nops = 4;                            // back in the lobby: the round trip sampled afresh
         m.d.sentAt = {};
@@ -1677,6 +1693,8 @@ export class Lasting {
       for (const m of this.list) {
         if (m.d.hello && !m.d.inMatch) {
           m.want = this.module.rows(this, m, now);
+          const menu = this.module.menu(this, m);
+          m.wantMenu = [...menu, menu[0] ? m.d.kack : 0];
           if (m.d.drawing === 1) m.d.drawing = 2;   // (the change is in want: flush may complete it)
         }
         this.flush(m, now);

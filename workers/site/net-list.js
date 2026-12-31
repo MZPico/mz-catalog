@@ -16,7 +16,7 @@
 
 import { moduleFor, permanentBuild, permanentCodes, ROWS, SLOTS, centre, leftRight } from './net-modules.js';
 import { listedRooms, listRow } from './net-registry.js';
-import { relaySettings, toHex, fromHex, RELAY_ADDR } from './net-rooms.js';
+import { relaySettings, toHex, fromHex, sameMenu, RELAY_ADDR } from './net-rooms.js';
 
 export const LIST_CODE = 'LIST';
 const PER_PAGE = 3;                         // rooms a page: two lines each
@@ -25,10 +25,10 @@ export const LIST_MAX = 48;                 // rooms a viewer can page through (
                                             // only their codes, stays under 2 KB (scripts/net-list-size.mjs)
 const HELLO_FRESH_MS = 1000;                // a HELLO reads the registry unless the last read is this fresh
 const UP_IDLE = 0x80, UP_HELLO = 0x81, UP_KEYS = 0x82;
-const DN_NOP = 0x00, DN_LINE = 0x01, DN_GO = 0x03;
+const DN_NOP = 0x00, DN_LINE = 0x01, DN_GO = 0x03, DN_MENU = 0x05;
 const K_UP = 0x01, K_DOWN = 0x02, K_RIGHT = 0x04, K_LEFT = 0x08, K_SPACE = 0x10, K_BREAK = 0x80;
 const E_PARAM = 10;
-const LOBBY_VERSION = 1;
+const LOBBY_VERSION = 2;                    // 2 has MENU (net-rooms.js)
 
 const send = (ws, data) => { try { ws.send(typeof data === 'string' ? data : JSON.stringify(data)); } catch { /* closing */ } };
 const int = (v, d) => { const n = Math.trunc(Number(v ?? d)); return Number.isFinite(n) ? n : d; };
@@ -39,6 +39,7 @@ export function viewerData(a, build, now) {
     kind: 'V', game: a.game, build, platform: a.platform, bin: !!a.bin,
     hello: false, version: 0, local: 1, sent: 0, acked: 0, nops: 4, outbox: [], rows: Array(ROWS).fill(null),
     keys: 0, lastSeen: now, lastKey: now, snap: [], snapAt: 0, sel: 0, go: false, quiet: false,
+    menu: [0, 0, 0], kseq: 0, kack: 0,         // MENU as sent, KEYS' numbers (net-rooms.js memberData)
   };
 }
 
@@ -129,6 +130,7 @@ export class ListRoom {
               v.loading = false;
               if (this.data.has(d.build)) this.read(v, now);
             }
+            d.kseq = b.length > 3 ? b[3] : 0;
             this.onKeys(v, b[1], b[2], now);
           }
         }
@@ -197,6 +199,7 @@ export class ListRoom {
     const prev = d.keys;
     d.keys = keys;
     let edge = keys & ~prev;
+    if (edge) d.kack = d.kseq;
     if (keys & K_BREAK) edge &= ~K_SPACE;
     if (keys) d.lastKey = now;
     if (d.go || !edge) return;
@@ -213,7 +216,15 @@ export class ListRoom {
   }
 
   refresh(v, now) {
-    if (v.d.hello && !v.d.go) v.want = this.rows(v);
+    if (v.d.hello && !v.d.go) {
+      v.want = this.rows(v);
+      if (v.want) {                          // MENU: the page's rooms, two rows each
+        const d = v.d, base = Math.floor(d.sel / PER_PAGE) * PER_PAGE;
+        let first = 0;
+        for (let i = 0; i < PER_PAGE; i++) if (base + i < d.snap.length) first |= 2 << (2 * i);
+        v.wantMenu = [first, first | (first << 1), first ? d.kack : 0];
+      }
+    }
     this.flush(v);
   }
 
@@ -231,6 +242,9 @@ export class ListRoom {
           d.rows[i] = want[i];
           const [text, hl] = want[i];
           hex = toHex([DN_LINE, i | (hl ? 0x80 : 0)]) + toHex(new TextEncoder().encode(text));
+        } else if (d.version >= 2 && !sameMenu(d.menu, v.wantMenu)) {   // after the lines (net-rooms.js flush)
+          d.menu = [...v.wantMenu];
+          hex = toHex([DN_MENU, ...d.menu]);
         } else if (d.nops && d.sent === d.acked) {
           d.nops--;
           hex = toHex([DN_NOP]);
