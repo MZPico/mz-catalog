@@ -1,7 +1,7 @@
 From fb6b3907a4ea595904ea11904ed642279f06cdc4 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 16:35:46 +0200
-Subject: [PATCH 14/37] Emscripten: runtime rendering-experiment switches for
+Subject: [PATCH 14/38] Emscripten: runtime rendering-experiment switches for
  device bisection
 
 MZ_WASM_EXP_RECREATE (fresh GL texture per frame), MZ_WASM_EXP_FULLREDRAW
@@ -72,3 +72,6 @@ index a36441bf..1b3c5227 100644
          {
              if (imageTexture)
                  glDeleteTextures(1, &imageTexture);
+-- 
+2.43.0
+

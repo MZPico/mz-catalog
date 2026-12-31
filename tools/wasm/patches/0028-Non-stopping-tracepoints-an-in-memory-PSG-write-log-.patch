@@ -1,7 +1,7 @@
 From 7ad5699968e38191b7a10eb2e0bc893d6bab24a0 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Mon, 2 Nov 2026 15:47:35 +0100
-Subject: [PATCH 28/37] Non-stopping tracepoints, an in-memory PSG write log
+Subject: [PATCH 28/38] Non-stopping tracepoints, an in-memory PSG write log
  and a VRAM hash
 
 A client that only observes a point (every interrupt, every game tick) paid a
@@ -2327,3 +2327,6 @@ index 00000000..43e00fda
 +void tp_fake_reset(void);
 +
 +#endif
+-- 
+2.43.0
+

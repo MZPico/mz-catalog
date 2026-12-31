@@ -10,6 +10,8 @@
 #include "config.hpp"
 #include "setup_form.hpp"
 #include "wifi_secret.hpp"
+#include "fdc_dir_source.hpp"
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
@@ -51,29 +53,63 @@ void mzpico_net_pump();   // net_relay_host.cpp: the NET link's socket is the ho
 
 // The card's floppy drives and Quick Disk are stand-ins here (stubs/device.hpp):
 // they only remember what is mounted. The emulator has real ones, so every
-// change of an image is handed to it (mzpico_card_set_mount_hook): the ROM can
-// then boot the disk the menu or the explorer has just mounted. A folder
-// mounted as a disk has no image file and leaves the emulator's drive empty.
-typedef void (*mzpico_mount_fn)(int kind, int drive, const char* host_path);   // kind 0 floppy (drive 0-3), 1 Quick Disk; "" = empty
+// change is handed to it (mzpico_card_set_mount_hook): the ROM can then boot
+// the disk the menu or the explorer has just mounted.
+//   an image file        -> the emulator's drive opens the file
+//   a folder, Quick Disk -> the emulator's own virtual Quick Disk serves the
+//                           folder (kind 2); what the MZ saves lands in it
+//   a folder, floppy     -> the firmware's FDCDirSource builds the disk
+//                           (Disk BASIC or CP/M, as on the card) and it is
+//                           read out once into a file for the emulator's
+//                           drive: a copy made at mount time. What the MZ
+//                           writes stays in that copy, not in the folder.
+typedef void (*mzpico_mount_fn)(int kind, int drive, const char* host_path);   // kind 0 floppy image (drive 0-3), 1 Quick Disk image, 2 Quick Disk folder; "" = empty
 static mzpico_mount_fn g_mount = nullptr;
 static std::string g_root_sd, g_root_flash, g_seen_fd[4], g_seen_qd;
 static bool g_seen_any = false;
 
-static std::string host_path_of(const std::string& p, bool is_dir) {
-    if (p.empty() || is_dir) return "";
+static std::string host_path_of(const std::string& p) {
+    if (p.empty()) return "";
     if (!strncasecmp(p.c_str(), "sd:", 3)) return g_root_sd + p.substr(3);
     if (!strncasecmp(p.c_str(), "flash:", 6)) return g_root_flash + p.substr(6);
     return "";
 }
 
+static std::string folder_disk(int d, const std::string& p) {
+    const uint8_t cfg = fdc->fs_cfg[d];
+    const FDCDirSource::Fs fs = cfg == 1 ? FDCDirSource::Fs::BASIC : cfg == 2 ? FDCDirSource::Fs::CPM : FDCDirSource::detectFs(p);
+    fdc->fs_now[d] = fs == FDCDirSource::Fs::BASIC ? 1 : 2;       // what the Drives page shows
+    FDCDirSource src(p, fs, 512);
+    if (!src.valid()) return "";
+    const char* tmp = getenv("TMPDIR");
+    const std::string out = std::string(tmp && *tmp ? tmp : "/tmp") + "/mzpico-card-" + std::to_string((int) getpid()) + "-folder" + char('1' + d) + ".dsk";
+    FILE* f = fopen(out.c_str(), "wb");
+    if (!f) return "";
+    uint8_t buf[512];
+    uint32_t left = src.size();
+    bool ok = src.seek(0) == 0;
+    while (ok && left) {
+        uint32_t n = 0;
+        ok = src.get(buf, left < sizeof buf ? left : (uint32_t) sizeof buf, n) == 0 && n && fwrite(buf, 1, n, f) == n;
+        left -= ok ? n : 0;
+    }
+    fclose(f);
+    if (!ok) { remove(out.c_str()); return ""; }
+    return out;
+}
+
 static void sync_mounts(bool all) {
     if (!g_mount || !fdc || !qd) return;
     for (int d = 0; d < 4; d++) {
-        const std::string h = host_path_of(fdc->currentImage(d), fdc->dir[d]);
-        if (all || h != g_seen_fd[d]) { g_seen_fd[d] = h; g_mount(0, d, h.c_str()); }
+        const std::string& p = fdc->currentImage(d);
+        const std::string key = (fdc->dir[d] ? "D" : "F") + p;
+        if (!all && key == g_seen_fd[d]) continue;
+        g_seen_fd[d] = key;
+        g_mount(0, d, (fdc->dir[d] ? folder_disk(d, p) : host_path_of(p)).c_str());
     }
-    const std::string h = host_path_of(qd->currentImage(), qd->isDirMount());
-    if (all || h != g_seen_qd) { g_seen_qd = h; g_mount(1, 0, h.c_str()); }
+    const bool qdir = qd->isDirMount();
+    const std::string key = (qdir ? "D" : "F") + (qd->hasDisk() ? qd->currentImage() : std::string());
+    if (all || key != g_seen_qd) { g_seen_qd = key; g_mount(qdir ? 2 : 1, 0, host_path_of(key.substr(1)).c_str()); }
     g_seen_any = true;
 }
 

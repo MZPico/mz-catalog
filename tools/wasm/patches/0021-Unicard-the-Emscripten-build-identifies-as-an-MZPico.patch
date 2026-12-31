@@ -1,7 +1,7 @@
 From 7f6a295ffec12e7fc47f4f1c1066b1b0adca3708 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@gmail.com>
 Date: Fri, 11 Sep 2026 11:04:58 +0200
-Subject: [PATCH 21/37] Unicard: the Emscripten build identifies as an MZPico
+Subject: [PATCH 21/38] Unicard: the Emscripten build identifies as an MZPico
  by default (mzpico.com player)
 
 Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
@@ -28,3 +28,6 @@ index 65862c84..b98d743c 100644
      cfgelement_set_handlers ( elm_mzpico, (void*) &g_unicard_mzpico_mode, (void*) &g_unicard_mzpico_mode );
      g_elm_net_relay = cfgmodule_register_new_element ( cmod, "net_relay", CFGENTYPE_TEXT, "127.0.0.1:8766" );
  
+-- 
+2.43.0
+
