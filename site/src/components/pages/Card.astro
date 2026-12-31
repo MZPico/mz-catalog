@@ -105,9 +105,9 @@ const productLd = {
   </section>
 
   <script>
-    import { boot, wake, frames } from '../../lib/mz/emulator';
+    import { boot, wake } from '../../lib/mz/emulator';
     import { defaults, toIni, argsOf } from '../../lib/mz/machine';
-    import { loadCard, cardReset, attachCardNet, CARD_MENU } from '../../lib/mz/cardfw';
+    import { loadCard, cardReset, cardPowerOn, attachCardNet } from '../../lib/mz/cardfw';
     import { keyboard } from '../../lib/mz/keyboard';
 
     const root = document.getElementById('live')!;
@@ -129,7 +129,8 @@ const productLd = {
         await boot({
           canvas,
           version: root.dataset.emu!,
-          args: argsOf(machine, { cardMenu: CARD_MENU }),
+          // no program: the machine starts in its ROM, as at power-on (the menu follows the beep, below)
+          args: argsOf(machine),
           files: [{ path: '/mz800emu.ini', bytes: new TextEncoder().encode(toIni(machine, { firmware: true })) }, ...card.files],
           dirs: card.dirs,
           env: card.env,
@@ -143,10 +144,8 @@ const productLd = {
         for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, () => wake(), { capture: true });
         wake();
         canvas.focus();
-        // Power-on as on the machine: once the emulation runs, through the ROM (its beep) into the menu.
-        const until = performance.now() + 8000;
-        while (frames() === 0 && performance.now() < until) await new Promise((r) => setTimeout(r, 100));
-        await cardReset();
+        // Power-on as on the machine: the ROM runs once, beeps, and the card's menu takes over.
+        await cardPowerOn();
       } catch (e) {
         status(`${ui.failed}: ${(e as Error)?.message ?? e}`);
       }

@@ -111,21 +111,47 @@ export async function loadCard(own: { name: string; bytes: Uint8Array }[] = []):
 // handed the menu. The address is in the MZ-800's ROM 9Z-504M (the IPL at
 // E8A4h, the instruction after CALL BEEP; about 0.3 s after the reset).
 const ROM_PAST_BEEP = 'pc == 0xE8A4';
-type WarpModule = { ccall?: (name: string, ret: string, types: string[], args: unknown[]) => unknown; _mz_wasm_warp_status?: () => number };
+
+type WarpModule = { ccall?: (name: string, ret: string, types: string[], args: unknown[]) => unknown; _mz_wasm_warp_status?: () => number; _mz_wasm_total_screens?: () => number };
+const module = () => (window as unknown as { Module?: WarpModule }).Module;
+const tick = () => new Promise((r) => setTimeout(r, 15));
+const watchRom = (M: WarpModule) => M.ccall!('mz_wasm_warp_start', 'number', ['string', 'number'], [ROM_PAST_BEEP, 0]);   // at normal speed: no warp
+
+/** Wait until the ROM is past its beep (at most `limit` ms), then give the machine the card's menu. */
+async function menuAfterBeep(M: WarpModule | undefined, limit: number): Promise<void> {
+  if (M?.ccall && M._mz_wasm_warp_status) {
+    const until = performance.now() + limit;
+    while (performance.now() < until && M._mz_wasm_warp_status() === 1) await tick();
+    M.ccall('mz_wasm_warp_stop', 'number', [], []);
+  }
+  await runMzf(CARD_MENU);
+}
+
+/** Power-on with the card in the slot, after boot() of a machine without a
+ *  program: the ROM runs once, beeps, and the card's menu takes over. boot()
+ *  returns while the runtime is still loading; its functions are there well
+ *  before the machine executes anything (about a second), which is when the
+ *  watch for the address has to be in place. */
+export async function cardPowerOn(): Promise<void> {
+  const until = performance.now() + 15000;
+  while (performance.now() < until && !module()?._mz_wasm_warp_status) await tick();
+  const M = module();
+  if (M?.ccall && M._mz_wasm_warp_status) {
+    watchRom(M);
+    // the limit counts from the machine's first frame, not from the emulator's own start
+    while (performance.now() < until && !(M._mz_wasm_total_screens?.() ?? 1)) await tick();
+  }
+  await menuAfterBeep(M, 2000);
+}
 
 /** Reset into the card's menu the way the machine does it: ROM, beep, menu. */
 export async function cardReset(): Promise<void> {
-  const M = (window as unknown as { Module?: WarpModule }).Module;
+  const M = module();
   if (M?.ccall && M._mz_wasm_warp_status) {
     await reset(false);
-    // watch for the address at normal speed (the second argument: no warp)
-    if (M.ccall('mz_wasm_warp_start', 'number', ['string', 'number'], [ROM_PAST_BEEP, 0]) === 0) {
-      const until = performance.now() + 3000;
-      while (performance.now() < until && M._mz_wasm_warp_status() === 1) await new Promise((r) => setTimeout(r, 15));
-      M.ccall('mz_wasm_warp_stop', 'number', [], []);
-    }
+    watchRom(M);
   }
-  await runMzf(CARD_MENU);
+  await menuAfterBeep(M, 3000);
 }
 
 // ---- NET: multiplayer over the relay ----
