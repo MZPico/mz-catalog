@@ -5,7 +5,9 @@ sd:/ and flash:/ of a demo MZPico card filled from the catalog: every title
 shown on the site (web: true) that needs no special machine (no hardware: or
 warp: in its meta.yaml), and Bloxorz, its tape files in sd:/games and its disks in
 sd:/disks. The menu gets Flappy, Nakamoto and Cybernoid when they are there
-(Bloxorz is the disk in drive 1, what F: Floppy disk boots). Writes
+(Bloxorz is the disk in drive 1, what F: Floppy disk boots). sd:/qd/games.mzq
+is a Quick Disk made here from Flappy and Nakamoto, the image in the Quick
+Disk drive (what Q: Quick disk boots: its first program). Writes
 <out>/demo/{sd,flash} and <out>/demo.json (the directories and files, for the
 page to put into the emulator's file system, and a stamp of their content)."""
 import os, sys, json, shutil, re
@@ -31,6 +33,22 @@ for slug in sorted(os.listdir(os.path.join(root, 'titles'))):
         shutil.copy(os.path.join(os.path.dirname(meta), name), os.path.join(sd, sub, name))
         have[name.lower()] = f'sd:/{sub}/{name}'
 
+# a Quick Disk image of tape files: a block is 00 16 16 A5, its content and three bytes for the CRC
+# (the image format of mz800emu: the CRC is not kept); a count block, then a header and a body block a file
+def mzq(paths):
+    blk = lambda c: bytes([0, 0x16, 0x16, 0xA5]) + c + b'CRC'
+    d = blk(bytes([2 * len(paths)]))
+    for f in paths:
+        m = open(f, 'rb').read(); h = bytearray(64); h[0:18] = m[0:18]; h[0x14:0x1A] = m[18:24]
+        body = m[128:128 + int.from_bytes(m[18:20], 'little')]
+        d += blk(bytes([0, 0x40, 0]) + bytes(h)) + blk(bytes([5]) + len(body).to_bytes(2, 'little') + body)
+    assert len(d) <= 82958, 'the programs do not fit a Quick Disk'
+    return d + bytes(82958 - len(d))
+QD = [n for n in ('flappy.mzf', 'nakamot1.mzf') if n in have]
+if QD:
+    os.makedirs(os.path.join(sd, 'qd'))
+    open(os.path.join(sd, 'qd', 'games.mzq'), 'wb').write(mzq([os.path.join(sd, 'games', n) for n in QD]))
+
 menu = ['key_b=Basic|@basic', 'key_e=Explorer|@explorer']
 # the menu's own entries: digit keys in this order, for the files that are on the card
 MENU = [('Flappy', 'flappy.mzf'), ('Nakamoto', 'nakamot1.mzf'), ('Cybernoid', 'cyberno.mzf')]
@@ -46,6 +64,7 @@ image=@menu
 {'image_disk1=' + have['bloxorz.dsk'] if 'bloxorz.dsk' in have else ''}
 
 [qd]
+{'image=sd:/qd/games.mzq' if QD else ''}
 
 [pico_rd]
 image=flash:/pico_rd.img

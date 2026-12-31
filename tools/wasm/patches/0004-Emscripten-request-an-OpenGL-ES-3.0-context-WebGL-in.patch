@@ -1,7 +1,7 @@
 From 7b37a929e59062272d2c15fa5979dd9f0f8a1ce5 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 10:11:00 +0200
-Subject: [PATCH 04/37] Emscripten: request an OpenGL ES 3.0 context (WebGL)
+Subject: [PATCH 04/38] Emscripten: request an OpenGL ES 3.0 context (WebGL)
  instead of desktop Core
 
 ---
@@ -29,3 +29,6 @@ index 1dbbb84e..617a51c1 100644
  
      // Create window with graphics context
      SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+-- 
+2.43.0
+

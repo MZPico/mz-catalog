@@ -1,7 +1,7 @@
 From bea7ddacb59641a7236b14a07c9725141df4b518 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 15:08:11 +0200
-Subject: [PATCH 11/37] 8255 PA7: only a sustained low holds the 556 cursor
+Subject: [PATCH 11/38] 8255 PA7: only a sustained low holds the 556 cursor
  timer in reset
 
 The emulator reset the cursor-blink timer on every port A write with
@@ -56,3 +56,6 @@ index c560968e..ed7922c9 100644
  #ifdef MZ800EMU_CFG_CLK1M1_FAST
      ctc8253_on_screen_done_event();
  #endif
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 From c86505e35e9c67c179ff2fd0cb45f20d2bfd1466 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 16:58:51 +0200
-Subject: [PATCH 15/37] Emscripten: attribute-less screen blit
+Subject: [PATCH 15/38] Emscripten: attribute-less screen blit
  (MZ_WASM_EXP_BLIT)
 
 Draw the emulator screen as one triangle generated from gl_VertexID (no
@@ -183,3 +183,6 @@ index 7c46a628..d6542978 100644
      /* Scanlines CRT přes obraz (jen zobrazení; indikátory níže i ostatní okna zůstávají nad nimi) */
      imgui_scanlines_overlay();
      /* REC indikátor v pravém horním rohu obrazu (jen UI, do nahrávky se nedostane) */
+-- 
+2.43.0
+

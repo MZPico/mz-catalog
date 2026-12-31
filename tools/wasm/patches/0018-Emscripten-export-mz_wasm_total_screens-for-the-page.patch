@@ -1,7 +1,7 @@
 From 030151f24bed642463caaa2b6ef1e7e704d1eca6 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Wed, 2 Sep 2026 00:36:59 +0200
-Subject: [PATCH 18/37] Emscripten: export mz_wasm_total_screens for the page's
+Subject: [PATCH 18/38] Emscripten: export mz_wasm_total_screens for the page's
  pace indicator
 
 ---
@@ -26,3 +26,6 @@ index 9e6edfb2..7367bd4c 100644
  /* Called from the embedding page (Module._mz_wasm_restart): reset the machine
   * and run the --run-mzf program again, in place - no page reload, so the
   * browser's fullscreen state survives. */
+-- 
+2.43.0
+

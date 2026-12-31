@@ -66,7 +66,7 @@ if [ -f $R/default_ini.h ]; then { echo '#include "default_ini.h"'; sed -n '/^co
 for f in ini_edit mz_devices/unicard_draft; do [ -f $R/$f.cpp ] && $C -DUSE_PICO_W -c $R/$f.cpp -o obj/$(basename $f).o; done
 sed -i 's/^FRESULT f_write([^{]*{/& if (getenv("DEMO_FULL") \&\& access(getenv("DEMO_FULL"), 0) == 0) { *bw = 0; return FR_OK; }/; 1i #include <unistd.h>\n#include <cstdlib>' stubs/ff_posix.cpp
 for f in ini_move wifi_secret mz_devices/unicard_wifi; do $C -c $R/$f.cpp -o obj/$(basename $f).o; done
-for f in card_lib.cpp stubs/ff_posix.cpp stubs/posix_dir.cpp stubs/cow_stub.cpp $R/mz_devices/unicard_net.cpp net_relay_host.cpp; do   # net_relay_host.cpp includes the firmware's net_relay.cpp
+for f in card_lib.cpp stubs/ff_posix.cpp stubs/posix_dir.cpp stubs/cow_stub.cpp $R/mz_devices/unicard_net.cpp net_relay_host.cpp $R/byte_source/cached_source.cpp $R/byte_source/fdc_dir_source.cpp; do   # net_relay_host.cpp includes the firmware's net_relay.cpp
     $C -c "$f" -o "obj/$(basename "$f").o"
 done
 $CC $EXTRA -O1 -w -I $R/byte_source -c $R/byte_source/sharpmz_ascii.c -o obj/sharpmz.o

@@ -8,7 +8,8 @@ go to it instead of the emulated Unicard.
 
 Status (December 2026): the menu, the explorer and Setup run in Chromium, and
 programs start from them: a tape file is read through the card's ports, a
-disk image is put into the emulator's own drive and booted by the ROM.
+floppy or Quick Disk image (or a folder mounted as one) is put into the
+emulator's own drive and booted by the ROM.
 
 ## Pieces
 
@@ -38,7 +39,8 @@ disk image is put into the emulator's own drive and booted by the ROM.
   (made-up files): `demo/sd` and `demo/flash`.
 - `make_live_demo.py <catalog root> <out dir>` - the card of the live page:
   programs from the catalog (the titles shown on the site that need no special
-  machine, and Bloxorz), the explorer's state, `demo.json` for the page.
+  machine, and Bloxorz), a Quick Disk image made of two of them, the
+  explorer's state, `demo.json` for the page.
 
 The snap z88dk sees its own `/tmp`: build under the home directory.
 
@@ -51,7 +53,7 @@ The snap z88dk sees its own `/tmp`: build under the home directory.
     ../build-mz800emu-wasm.sh -DMZ_MZPICO_CARD_LIB=$PWD/wasm/card2/libmzpicocard.a
 
 The emulator needs the `mzpico-card` branch of MZPico/mz800emu (the
-`MZ_MZPICO_CARD_LIB` option; `wasm` plus two commits). At run time the card is
+`MZ_MZPICO_CARD_LIB` option; `wasm` plus the card bridge commits). At run time the card is
 on when the environment variables `MZPICO_CARD_SD` and `MZPICO_CARD_FLASH` name
 the two directories (in the page: `ENV` in `preRun`, the directories in the
 in-memory file system); without them the build behaves as the plain one.
@@ -80,9 +82,14 @@ and the same code as an external process.
 
 ## Known gaps
 
-- The card's floppy and Quick Disk are stand-ins: a mounted image goes to the
-  emulator's drive through `mzpico_card_set_mount_hook`. A folder mounted as a
-  disk is not supported, and a Quick Disk image has not been tried.
+- The card's floppy and Quick Disk are stand-ins: what the card mounts goes
+  to the emulator's drive through `mzpico_card_set_mount_hook`. An image file
+  is opened by the emulator's drive. A folder as the Quick Disk is served by
+  the emulator's own virtual Quick Disk (not the firmware's `QDDirSource`):
+  programs load from it and what the MZ saves lands in the folder. A folder in
+  a floppy drive is built by the firmware's `FDCDirSource` (Disk BASIC or
+  CP/M, as on the card) and read out once into a temporary image: a copy made
+  at mount time, so what the MZ writes to that disk does not reach the folder.
 - The card's RAM disks, SRAM disk and sound devices are not there (the
   emulator's own RAM disk and sound are).
 - WiFi is canned (a network called HomeNet, a made-up scan list) and there is

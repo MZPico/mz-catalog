@@ -1,7 +1,7 @@
 From 24a3edc22062122d7ca5a54a95a1896d50587db1 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Sat, 31 Oct 2026 12:51:13 +0100
-Subject: [PATCH 24/37] Emscripten: media the page can change while the machine
+Subject: [PATCH 24/38] Emscripten: media the page can change while the machine
  runs
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -139,3 +139,6 @@ index a375616a..812043a1 100644
  #endif
  
          g_mzarch_main.instruction_addr = g_mzarch_main.cpu->pc;
+-- 
+2.43.0
+

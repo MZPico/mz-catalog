@@ -1,7 +1,7 @@
 From a5dc94891e8683668943ce8c1b6bdfbca573ca8c Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Thu, 31 Dec 2026 10:31:24 +0100
-Subject: [PATCH 37/37] MZPico card bridge: the card's NET link in the browser,
+Subject: [PATCH 37/38] MZPico card bridge: the card's NET link in the browser,
  the socket is the page's
 
 The card library keeps the firmware's side of the multiplayer link and
@@ -47,3 +47,6 @@ index ef07faf3..c9534ee8 100644
  #endif
                      fprintf ( stderr, "MZPico card (in process): sd:/ = %s, flash:/ = %s\n", sd, fl );
                  } else {
+-- 
+2.43.0
+

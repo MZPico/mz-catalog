@@ -1,7 +1,7 @@
 From b978f4fb14a061105b0ae5acd3f49128f6627e11 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 10:43:25 +0200
-Subject: [PATCH 05/37] Emscripten: drive the SDL app loop from
+Subject: [PATCH 05/38] Emscripten: drive the SDL app loop from
  emscripten_set_main_loop (poll mode, RAF-paced)
 
 ---
@@ -70,3 +70,6 @@ index 618481e2..e2bc7b21 100644
  }
  
  /** @brief Nastaví callback rozběhu hlavní smyčky (viz sdlapp.h). */
+-- 
+2.43.0
+

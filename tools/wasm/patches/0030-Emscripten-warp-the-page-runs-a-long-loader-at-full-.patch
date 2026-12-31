@@ -1,7 +1,7 @@
 From 2fb47eb79b69a3edb420236356ab65015e70ca98 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Martin=20Maty=C3=A1=C5=A1?= <martin.matyas@tietoevry.com>
 Date: Fri, 13 Nov 2026 14:36:18 +0100
-Subject: [PATCH 30/37] Emscripten: warp, the page runs a long loader at full
+Subject: [PATCH 30/38] Emscripten: warp, the page runs a long loader at full
  speed until a point (#3)
 
 A program with a long loader (a floppy boot that fills a RAM disk, a long
@@ -292,3 +292,6 @@ index 209affea..9ca9b22d 100644
  
  #ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
          /* BP enforcement check před vykonáním instrukce.
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 From 07ea312d3021b6642e80eb08b0fadb1f579dca04 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 13:16:52 +0200
-Subject: [PATCH 08/37] Emscripten: skip per-frame GL state backup/restore in
+Subject: [PATCH 08/38] Emscripten: skip per-frame GL state backup/restore in
  the ImGui GL3 backend
 
 ---
@@ -58,3 +58,6 @@ index 50b001a3..5c8a1f3a 100644
  }
  
  static void ImGui_ImplOpenGL3_DestroyTexture(ImTextureData* tex)
+-- 
+2.43.0
+

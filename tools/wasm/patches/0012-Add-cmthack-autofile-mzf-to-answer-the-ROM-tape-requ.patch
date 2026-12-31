@@ -1,7 +1,7 @@
 From 91075ec2d13b90b10bf5868923cdc23dd141b4b6 Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 15:08:11 +0200
-Subject: [PATCH 12/37] Add --cmthack-autofile <mzf> to answer the ROM tape
+Subject: [PATCH 12/38] Add --cmthack-autofile <mzf> to answer the ROM tape
  request without a chooser
 
 ---
@@ -47,3 +47,6 @@ index d6a72023..ab53e37d 100644
      { "--cdl-mode",         SDLAPP_OPTION_VALUE, SDLAPP_OPTVAL_ENUM,        MODE_VALUES, "<off|window|always>",
        "Set the CDL (Memory Heatmap) recording mode." },
      { "--cdl-dir",          SDLAPP_OPTION_VALUE, SDLAPP_OPTVAL_STRING,      NULL,        "<dirpath>",
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 From e7d5ea6571975da81211c3d67229bc4740498d5b Mon Sep 17 00:00:00 2001
 From: Martin Matyas <martin.matyas@tietoevry.com>
 Date: Tue, 1 Sep 2026 19:00:06 +0200
-Subject: [PATCH 17/37] Emscripten: in-place restart (mz_wasm_restart) - reset
+Subject: [PATCH 17/38] Emscripten: in-place restart (mz_wasm_restart) - reset
  and re-run --run-mzf
 
 Exported to the embedding page so a restart keeps the browser's
@@ -148,3 +148,6 @@ index 739d3f79..e8621213 100644
      unsigned reset_count;       /**< Inkrementuje se při každém dokončeném resetu. UI vlákno detekuje reset přes porovnání s předchozí hodnotou - umožňuje sync focus_addr na nové PC i při resetu z paused stavu (= bez normálního pause→run→pause přechodu). */
  
  #ifdef MZ800EMU_CFG_DEBUGGER_ENABLED
+-- 
+2.43.0
+
