@@ -4,8 +4,9 @@
 sd:/ and flash:/ of a demo MZPico card filled from the catalog: every title
 shown on the site (web: true) that needs no special machine (no hardware: or
 warp: in its meta.yaml), and Bloxorz, its tape files in sd:/games and its disks in
-sd:/disks. The menu gets Flappy, Nakamoto and Cybernoid when they are there
-(Bloxorz is the disk in drive 1, what F: Floppy disk boots). sd:/qd/games.mzq
+sd:/disks. The menu gets Flappy, Nakamoto and Cybernoid when they are there.
+No floppy drive has a disk in it: the visitor mounts one from the explorer
+(F3 on a .dsk) and F: Floppy disk then boots it. sd:/qd/games.mzq
 is a Quick Disk made here from Flappy and Nakamoto, the image in the Quick
 Disk drive (what Q: Quick disk boots: its first program). Writes
 <out>/demo/{sd,flash} and <out>/demo.json (the directories and files, for the
@@ -61,7 +62,7 @@ ini = f"""; MZPico configuration (the demo card of mzpico.com)
 image=@menu
 
 [fdc]
-{'image_disk1=' + have['bloxorz.dsk'] if 'bloxorz.dsk' in have else ''}
+
 
 [qd]
 {'image=sd:/qd/games.mzq' if QD else ''}
