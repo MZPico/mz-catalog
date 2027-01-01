@@ -2,8 +2,8 @@ title: "BomberNet"
 web: true
 network: true
 rooms: { game: 16974, build: 2049 }   # the relay's open rooms on the title page; build = the browser build's BUILD_ID (0x0801): npm run validate checks it against /bombernet/'s page
-version: "0.4.0"
-release: https://github.com/MZPico/BomberNet/releases/tag/v0.4.0
+version: "0.4.1"
+release: https://github.com/MZPico/BomberNet/releases/tag/v0.4.1
 play: /bombernet/                       # the game compiled to WebAssembly (BomberNet c/platform/web), not the emulated MZ-800
 year: 2026
 publisher: "MZPico"
@@ -14,7 +14,7 @@ original:
 machine: mz-700
 genre: [game]
 files:
-  - path: bombernet-0.4.0-mz800.mzf
+  - path: bombernet-0.4.1-mz800.mzf
     kind: standard
     note: "The Sharp MZ-800 build (the MZ-700 plays locally); online rooms need an MZPico with a Pico W and Wi-Fi enabled, or a Unicard with the NET firmware and a relay of your own."
 description:
@@ -41,7 +41,7 @@ description:
     Nobody to play with? The rooms PLAY and CZSK (for Czech and Slovak players) are always
     open: choose JOIN and type PLAY or CZSK as the code.
 
-    0.4.0 plays with 0.4.0 only, so everybody needs to update. Friends still on 0.3.1?
+    0.4.1 plays with 0.4.0; older versions need to update. Friends still on 0.3.1?
     Its browser version stays at https://mzpico.com/bombernet/0.3.1/.
 
     Source, documents and the releases: github.com/MZPico/BomberNet.
@@ -68,7 +68,7 @@ description:
     Nemáte s kým hrát? Místnosti PLAY a CZSK (pro české a slovenské hráče) jsou otevřené
     stále: zvolte JOIN a jako kód zadejte PLAY nebo CZSK.
 
-    Verze 0.4.0 hraje jen s 0.4.0, aktualizovat tedy musí všichni. Mají přátelé ještě 0.3.1?
+    Verze 0.4.1 hraje i s 0.4.0; starší verze je třeba aktualizovat. Mají přátelé ještě 0.3.1?
     Její verze pro prohlížeč zůstává na https://mzpico.com/bombernet/0.3.1/.
 
     Zdrojové kódy, dokumenty a vydání: github.com/MZPico/BomberNet.
@@ -97,7 +97,7 @@ description:
     Niemand zum Spielen da? Die Räume PLAY und CZSK (für tschechische und slowakische Spieler)
     sind immer offen: JOIN wählen und PLAY oder CZSK als Code eintippen.
 
-    0.4.0 spielt nur mit 0.4.0, also müssen alle aktualisieren. Freunde haben noch 0.3.1?
+    0.4.1 spielt auch mit 0.4.0; ältere Versionen müssen aktualisiert werden. Freunde haben noch 0.3.1?
     Deren Browser-Version bleibt unter https://mzpico.com/bombernet/0.3.1/.
 
     Quelltext, Dokumente und die Veröffentlichungen: github.com/MZPico/BomberNet.
@@ -122,7 +122,7 @@ description:
     相手がいないときは、いつでも開いているルーム PLAY と CZSK (チェコとスロバキアのプレイヤー
     向け) へ。JOIN を選び、コードとして PLAY または CZSK を入力します。
 
-    0.4.0 は 0.4.0 どうしでのみ対戦できるため、全員の更新が必要です。0.3.1 のままの友だちとは、
+    0.4.1 は 0.4.0 とも対戦できます。それより古い版は更新が必要です。0.3.1 のままの友だちとは、
     ブラウザー版 0.3.1 (https://mzpico.com/bombernet/0.3.1/) で遊べます。
 
     ソースコード、資料、リリース: github.com/MZPico/BomberNet。
@@ -159,7 +159,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/mz-800.md
     name: "Sharp MZ-800"
     files:
-      - { path: bombernet-0.4.0-mz800.mzf, label: ".mzf" }
+      - { path: bombernet-0.4.1-mz800.mzf, label: ".mzf" }
     needs:
       en: "A Sharp MZ-800; an MZPico loads it straight from this catalog. The MZ-700 plays locally."
       cs: "Sharp MZ-800; MZPico ho nahraje přímo z tohoto katalogu. Na MZ-700 se hraje bez sítě."
@@ -179,7 +179,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/zx-spectrum-48k.md
     name: "ZX Spectrum 48K"
     files:
-      - { path: bombernet-0.4.0-zx-spectrum-48k.tap, label: ".tap" }
+      - { path: bombernet-0.4.1-zx-spectrum-48k.tap, label: ".tap" }
     needs:
       en: "A ZX Spectrum 48K or larger; LOAD \"\" (on a Spectranext choose 48 BASIC first). Also runs in FuseX."
       cs: "ZX Spectrum 48K nebo větší; LOAD \"\" (na Spectranextu nejdřív zvolte 48 BASIC). Běží i ve FuseX."
@@ -199,7 +199,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/element-zx-128k-esp01.md
     name: "eLeMeNt ZX, 128K mode, with an ESP-01"
     files:
-      - { path: bombernet-0.4.0-zx-spectrum-128k-esp01.tap, label: ".tap" }
+      - { path: bombernet-0.4.1-zx-spectrum-128k-esp01.tap, label: ".tap" }
     needs:
       en: "An eLeMeNt ZX board in its ZX Spectrum 128K mode, with its ESP-01 Wi-Fi module. Milan Stava's port; written for the MB03+ interface too, untried there."
       cs: "Deska eLeMeNt ZX v režimu ZX Spectrum 128K s jejím Wi-Fi modulem ESP-01. Port Milana Stavy; psaný i pro rozhraní MB03+, tam nevyzkoušený."
@@ -247,8 +247,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amstrad-cpc.md
     name: "Amstrad CPC"
     files:
-      - { path: bombernet-0.4.0-amstrad-cpc.dsk, label: "disk image" }
-      - { path: bombernet-0.4.0-amstrad-cpc.cpc, label: "program" }
+      - { path: bombernet-0.4.1-amstrad-cpc.dsk, label: "disk image" }
+      - { path: bombernet-0.4.1-amstrad-cpc.cpc, label: "program" }
     needs:
       en: "A CPC 464 or larger, 64 KB; run the program from the disk."
       cs: "CPC 464 nebo větší, 64 KB; program se spouští z disku."
@@ -268,7 +268,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/msx.md
     name: "MSX"
     files:
-      - { path: bombernet-0.4.0-msx.com, label: "program" }
+      - { path: bombernet-0.4.1-msx.com, label: "program" }
     needs:
       en: "Any MSX with 64 KB and MSX-DOS 1 or later; copy the file as BOMBER.COM and type BOMBER. Also runs in openMSX."
       cs: "Jakékoli MSX s 64 KB a MSX-DOS 1 nebo novějším; soubor zkopírujte jako BOMBER.COM a napište BOMBER. Běží i v openMSX."
@@ -293,7 +293,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-xl.md
     name: "Atari XL/XE"
     files:
-      - { path: bombernet-0.4.0-atari-xl.xex, label: ".xex" }
+      - { path: bombernet-0.4.1-atari-xl.xex, label: ".xex" }
     needs:
       en: "An Atari XL/XE with 64 KB; load the .xex from a disk or a FujiNet."
       cs: "Atari XL/XE s 64 KB; .xex se nahrává z disku nebo z FujiNetu."
@@ -318,8 +318,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/c64.md
     name: "Commodore 64"
     files:
-      - { path: bombernet-0.4.0-c64.d64, label: "disk image" }
-      - { path: bombernet-0.4.0-c64.prg, label: "program" }
+      - { path: bombernet-0.4.1-c64.d64, label: "disk image" }
+      - { path: bombernet-0.4.1-c64.prg, label: "program" }
     needs:
       en: "Any Commodore 64, PAL or NTSC."
       cs: "Jakýkoli Commodore 64, PAL i NTSC."
@@ -339,7 +339,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/apple2.md
     name: "Apple II"
     files:
-      - { path: bombernet-0.4.0-apple2.po, label: "disk image" }
+      - { path: bombernet-0.4.1-apple2.po, label: "disk image" }
     needs:
       en: "An Apple IIe with 64 KB, a IIc or a IIgs, PAL or NTSC; the 800 KB disk image boots from a FujiNet or a hard disk card, not from a 5.25\" floppy."
       cs: "Apple IIe se 64 KB, IIc nebo IIgs, PAL i NTSC; obraz disku (800 KB) bootuje z FujiNetu nebo z karty pevného disku, ne z 5,25\" diskety."
@@ -364,8 +364,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/amiga.md
     name: "Amiga"
     files:
-      - { path: bombernet-0.4.0-amiga.adf, label: "bootable floppy" }
-      - { path: bombernet-0.4.0-amiga, label: "program" }
+      - { path: bombernet-0.4.1-amiga.adf, label: "bootable floppy" }
+      - { path: bombernet-0.4.1-amiga, label: "program" }
     needs:
       en: "Any Amiga with Kickstart 2.04 or later, 512 KB of chip RAM (1 MB in all recommended); the floppy boots."
       cs: "Jakákoli Amiga s Kickstartem 2.04 a novějším, 512 KB chip RAM (doporučen 1 MB celkem); disketa je bootovací."
@@ -385,8 +385,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/atari-st.md
     name: "Atari ST"
     files:
-      - { path: bombernet-0.4.0-atari-st.st, label: "bootable floppy" }
-      - { path: bombernet-0.4.0-atari-st.prg, label: "program" }
+      - { path: bombernet-0.4.1-atari-st.st, label: "bootable floppy" }
+      - { path: bombernet-0.4.1-atari-st.prg, label: "program" }
     needs:
       en: "An ST, STE, Mega ST or Mega STE with 512 KB or more and a colour monitor; the floppy boots. Also runs in Hatari."
       cs: "ST, STE, Mega ST nebo Mega STE s 512 KB nebo více a barevným monitorem; disketa je bootovací. Běží i v Hatari."
@@ -406,8 +406,8 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/pc-dos.md
     name: "IBM PC (DOS)"
     files:
-      - { path: bombernet-0.4.0-pc-dos.exe, label: "program" }
-      - { path: bombernet-0.4.0-pc-dos.img, label: "floppy image" }
+      - { path: bombernet-0.4.1-pc-dos.exe, label: "program" }
+      - { path: bombernet-0.4.1-pc-dos.img, label: "floppy image" }
     needs:
       en: "Any PC from an 8088 up, DOS 3 or FreeDOS; CGA, EGA or VGA; PC speaker, AdLib or Sound Blaster. BOMBER /? lists the switches."
       cs: "Jakékoli PC od 8088 výš, DOS 3 nebo FreeDOS; CGA, EGA nebo VGA; PC speaker, AdLib nebo Sound Blaster. BOMBER /? vypíše přepínače."
@@ -432,7 +432,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/bbc-master.md
     name: "BBC Master 128"
     files:
-      - { path: bombernet-0.4.0-bbc-master.ssd, label: "disc image" }
+      - { path: bombernet-0.4.1-bbc-master.ssd, label: "disc image" }
     needs:
       en: "A BBC Master 128 and a colour monitor or TV (not a Model B, a B+ or a Master Compact); SHIFT+BREAK starts the disc."
       cs: "BBC Master 128 a barevný monitor nebo televize (ne Model B, B+ ani Master Compact); disketu spustí SHIFT+BREAK."
@@ -457,7 +457,7 @@ ports:
     guide: https://github.com/MZPico/BomberNet/blob/main/docs/setup/picopad.md
     name: "Picopad"
     files:
-      - { path: bombernet-0.4.0-picopad.zip, label: "SD card files" }
+      - { path: bombernet-0.4.1-picopad.zip, label: "SD card files" }
     needs:
       en: "A Picopad Wifi or Pro handheld; unzip the file onto its SD card and start BOMBER from the menu."
       cs: "Kapesní Picopad Wifi nebo Pro; soubor rozbalte na jeho SD kartu a v menu spusťte BOMBER."
