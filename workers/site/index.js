@@ -20,6 +20,7 @@
 // takes at most VOTES_PER_IP votes from one network, and play counts are keyed
 // on the network alone.
 import { hit, metricsApi, matchesApi, reportNow, collectNow, countPlay, daily, weekly, isBot } from './metrics.js';
+import { firmware } from '../api-shim/firmware.js';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -206,6 +207,11 @@ export default {
     if (url.pathname === '/net' || url.pathname === '/net/rooms') {
       return env.RELAY ? env.RELAY.fetch(request) : new Response('relay not bound', { status: 503 });
     }
+    // The MZPico card that runs in the page (the Card page's live demo, the Studio) checks for a
+    // firmware update as a real card does at api.mzpico.com: the same answer at the site's own
+    // address, a browser is not let through to another host. Only "which version is the latest":
+    // the file itself is for cards. Not counted: the card statistics are of real cards.
+    if (url.pathname === '/firmware/latest' && request.method === 'GET') return firmware(url, ctx, () => {});
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     // Our own pages always send a User-Agent. Requests to /api/* without one are
     // scanners; answering here keeps them out of the database, the counters and the
