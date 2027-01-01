@@ -43,6 +43,14 @@ const CLOUD_FILE = `${ROOT}/cloud.bin`;
 const CLOUD_FAILED = 3;
 
 async function cloudAnswer(kind: number, path: string): Promise<Uint8Array> {
+  if (kind === 2) {
+    // The firmware update's question, "which version is the latest" (Setup, Update). A real card
+    // asks api.mzpico.com; the site answers the same at its own address (workers/site), because
+    // a browser is not let through to another host. The card reads the body whatever the status.
+    // Only the question: the file is not handed out, a browser has nothing to install it into.
+    if (!path.startsWith('/firmware/latest?')) throw new Error('not in the browser');
+    return new Uint8Array(await (await fetch(path, { cache: 'no-store' })).arrayBuffer());
+  }
   legacy ??= fetch('/legacy-api.json').then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<Legacy>; });
   const map = await legacy.catch((e) => { legacy = null; throw e; });
   const p = path.replace(/^\/+/, '').replace(/\/+$/, '');

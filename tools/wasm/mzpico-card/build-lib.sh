@@ -75,7 +75,13 @@ $CC $EXTRA -O1 -w -I $R/byte_source -c $R/byte_source/sharpmz_ascii.c -o obj/sha
 for f in mz_devices/unicard_update mz_devices/unicard_receive fw_image fw_session fw_sign fw_fetch piece_file receive fw_mark; do
     [ -f $R/$f.cpp ] && [ ! -f obj/$(basename $f).o ] && $C -DUSE_PICO_W -c $R/$f.cpp -o obj/$(basename $f).o
 done
-[ -f "$FW/tests/unicard_sim/fw_stub.cpp" ] && $C -c "$FW/tests/unicard_sim/fw_stub.cpp" -o obj/fw_stub.o
+if [ -f "$FW/tests/unicard_sim/fw_stub.cpp" ]; then
+    # the update's clock is the host's: the test stub counts 5 ms a call, and "the server does not
+    # answer" after 30 s would take minutes
+    sed 's|^uint32_t fw_update_ms(void) { return g_fw_ms += 5; }$|#include <chrono>\nuint32_t fw_update_ms(void) { return (uint32_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }|' "$FW/tests/unicard_sim/fw_stub.cpp" > stubs/fw_stub.cpp
+    grep -q steady_clock stubs/fw_stub.cpp || { echo "fw_stub.cpp: fw_update_ms not found"; exit 1; }
+    $C -c stubs/fw_stub.cpp -o obj/fw_stub.o
+fi
 if [ -f $R/fw_mbedtls.h ]; then
     for f in sha256 ecdsa ecp ecp_curves bignum bignum_core platform_util constant_time asn1parse asn1write; do
         $CC $EXTRA -O2 -w -I $MB/include -DMBEDTLS_CONFIG_FILE=\"fw_mbedtls.h\" -I $R -c $MB/library/$f.c -o obj/mb_$f.o

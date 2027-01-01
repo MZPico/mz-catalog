@@ -25,8 +25,9 @@ typedef void (*CloudCompleteFn)(void *ctx, int result, const char *msg);
 bool cloud_submit_dir(const char *, CloudDirSink *, CloudCompleteFn, void *);
 bool cloud_submit_file(const char *, CloudFileSink *, CloudCompleteFn, void *);
 struct CloudRawSink { uint8_t *buffer; uint32_t capacity; uint32_t length; };
-// v0.8.0 firmware update: the demo card reaches no update server
-inline bool cloud_submit_raw(const char *, CloudRawSink *, CloudCompleteFn, void *) { return false; }
+// v0.8.0 firmware update (fw_fetch.cpp): a plain GET of a small answer. card_lib.cpp: handed to
+// the host of the card like the two above, false without one
+bool cloud_submit_raw(const char *, CloudRawSink *, CloudCompleteFn, void *);
 struct CloudScanResult { char ssid[33]; int8_t rssi; uint8_t auth; uint8_t channel; };
 constexpr int CLOUD_SCAN_MAX = 16;
 inline const CloudScanResult g_demo_scan[] = {
